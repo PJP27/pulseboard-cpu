@@ -1,0 +1,11 @@
+{
+  "name": "PULSEBOARD // CPU",
+  "short_name": "PULSEBOARD",
+  "description": "Simulador táctil de Camino de Datos y Unidad de Control en Canvas 2D (EC · Bloque 03)",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#121417",
+  "theme_color": "#121417",
+  "lang": "es"
+}

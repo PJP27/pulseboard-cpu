@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#f6ebd4" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>PULSEBOARD // CPU — Taller Pixel Art UGR</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Barra HUD alegre estilo consola portátil -->
+    <header class="topbar">
+      <button id="btn-map" class="hud-chip" aria-label="Mapa del Taller">
+        <span class="rank-dot"></span>
+        <span id="hud-mission">1.1 · ★ 0/51</span>
+      </button>
+      <div class="hud-brand">PULSE<span>BOARD</span></div>
+      <div class="hud-right">
+        <button id="btn-notebook" class="hud-pill" aria-label="Cuaderno UGR" title="Cuaderno UGR">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span id="hud-nb-cnt">0/12</span>
+        </button>
+        <button id="btn-hint" class="hud-icon" aria-label="Pista y tutorial" title="Pista / Tutorial">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.8-2.5 2-2.5 3.5"/><line x1="12" y1="16.5" x2="12.01" y2="16.5"/></svg>
+        </button>
+        <button id="btn-music" class="hud-icon" aria-label="Música chiptune" title="Música chiptune"></button>
+        <button id="btn-audio" class="hud-icon" aria-label="Efectos de sonido" title="Efectos de sonido"></button>
+      </div>
+    </header>
+
+    <!-- Escenario 100% Canvas Pixel Art a pantalla completa -->
+    <main id="stage-wrap" class="stage-wrap">
+      <canvas id="game-canvas" aria-label="Taller interactivo PULSEBOARD"></canvas>
+    </main>
+  </div>
+
+  <!-- Capa de modales estilo tarjeta GBA -->
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
+
+  <script defer src="core/audio.js"></script>
+  <script defer src="core/state.js"></script>
+  <script defer src="sim/cpu.js"></script>
+  <script defer src="sim/missions.js"></script>
+  <script defer src="render/pixel_sprites.js"></script>
+  <script defer src="core/tutorial.js"></script>
+  <script defer src="render/canvas_engine.js"></script>
+  <script defer src="ui/modals.js"></script>
+  <script defer src="app.js"></script>
+</body>
+</html>
