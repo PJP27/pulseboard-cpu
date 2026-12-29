@@ -23,6 +23,45 @@
     return lines;
   }
 
+  function fitLine(ctx, text, maxW) {
+    const s = String(text || '');
+    if (ctx.measureText(s).width <= maxW) return s;
+    let out = s;
+    while (out.length > 4 && ctx.measureText(out + '…').width > maxW) {
+      out = out.slice(0, -1);
+    }
+    return out.trimEnd() + '…';
+  }
+
+  function evalBuildStep(step, program) {
+    const start = step.range ? step.range[0] : 0;
+    const end = step.range ? Math.min(program.length - 1, step.range[1]) : program.length - 1;
+    for (let i = start; i <= end; i++) {
+      const sigs = (program[i] && program[i].signals) || [];
+      const hasAll = !step.all || step.all.every((s) => sigs.includes(s));
+      const hasAny = !step.any || step.any.some((s) => sigs.includes(s));
+      if (hasAll && hasAny) return true;
+    }
+    // También permitir que pasos divididos en ciclos distintos (p.ej. Read en T2 y WMFC en T2/T3) cuenten si todas están presentes en el rango
+    if (step.all && step.all.includes('Read') && step.all.includes('WMFC')) {
+      const flat = [];
+      for (let i = start; i <= end; i++) flat.push(...((program[i] && program[i].signals) || []));
+      if (step.all.every((s) => flat.includes(s))) return true;
+    }
+    return false;
+  }
+
+  function describeBuildProgress(m, program) {
+    if (!m || !Array.isArray(m.buildSteps) || m.buildSteps.length === 0) return null;
+    const statuses = m.buildSteps.map((st) => ({ lbl: st.lbl, ok: evalBuildStep(st, program) }));
+    const doneCnt = statuses.filter((s) => s.ok).length;
+    const strip = statuses.map((s) => `${s.ok ? '✓' : '○'}${s.lbl}`).join(' · ');
+    if (doneCnt === statuses.length) {
+      return `¡${m.shortFn || m.title} lista! ${strip} → Pulsa ▶▶ o ✓ VALIDAR.`;
+    }
+    return `Construyendo ${m.shortFn || m.title}: ${strip}`;
+  }
+
   const MAP_KEYWORDS = {
     m1_1_move: 'R1←R0',
     m1_2_add: 'Y+ALU+Z',
@@ -140,9 +179,10 @@
       return d && !d.landed ? d.offset : 0;
     }
 
-    showTip(title, text, dur) {
+    showTip(title, text, dur, kind) {
       this.inspectedPart = {
         key: '_tip',
+        kind: kind || 'info',
         customTitle: title,
         customText: text,
         until: this.time + (dur || 5.0),
@@ -154,6 +194,7 @@
       if (!info) return;
       this.inspectedPart = {
         key,
+        kind: 'info',
         customTitle: '🔍 ' + info.title,
         customText: info.text,
         until: this.time + 6.5,
@@ -445,41 +486,76 @@
       this.hit('map:sandbox', 22 + bw, fy, bw, 38);
     }
 
-    // ===== Barra superior de meta + subtítulo de contexto =====
+    // ===== Barra superior de meta + instrucción/función activa (limpia, dejando espacio a la macetita) =====
     drawGoalBanner(ctx, w, app, rightBadge) {
       const m = app.mission;
-      const hasStory = !!m.story;
-      ctx.font = 'bold 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const maxW = w - 68;
-      const sLines = hasStory ? wrapLines(ctx, m.story, maxW).slice(0, 2) : [];
-      const bh = !hasStory ? 28 : sLines.length > 1 ? 46 : 37;
-      PB.Px.drawPixelPanel(ctx, 14, 11, w - 54, bh, '#fff8e7', 2);
-      ctx.fillStyle = PB.Px.INK;
-      ctx.font = '900 10px ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`[${m.code}] ${m.goalText}`, 22, hasStory ? 21 : 25);
+      const bw = w - 54;
+      const bh = 44;
+      const hasFnBtn = !!(m.fnInfo && !app.sandboxMode);
+      PB.Px.drawPixelPanel(ctx, 14, 9, bw, bh, '#fff8e7', 2);
 
-      if (rightBadge) {
-        ctx.fillStyle = this.errorActive ? '#c94444' : '#2a9d6f';
-        ctx.textAlign = 'right';
-        ctx.fillText(rightBadge, w - 48, hasStory ? 21 : 25);
+      // Botón bajo demanda "? QUÉ HACE" (solo en misiones puzzle con fnInfo, sin spoilers)
+      if (hasFnBtn) {
+        const bx = 14 + bw - 74;
+        const by = 12;
+        const allSigsEmpty = (m.type === 'cpu' || m.type === 'cpu_final')
+          ? (app.program || []).every((c) => !c.signals || c.signals.length === 0)
+          : (m.type === 'lab_datapath'
+            ? Object.values((app.lab && app.lab.slots) || {}).every((v) => !v)
+            : false);
+        const pulseRare = !!(m.fnInfo.rare && !app.fnInfoSeenInMission && allSigsEmpty);
+        const btnPal = pulseRare ? (Math.floor(this.time * 1.4) % 2 === 0 ? 'sun' : 'sky') : 'sky';
+        PB.Px.drawPixelBtn(ctx, bx, by, 68, 19, '? QUÉ HACE', btnPal, false, { fontSize: 7.4 });
+        this.hit('btn:fninfo', bx - 2, 10, 72, 24);
       }
 
-      if (hasStory) {
+      // Línea 1: Código + Nombre explícito de la FUNCIÓN / INSTRUCCIÓN + badge derecho
+      const headLabel = hasFnBtn && w < 380
+        ? `[${m.code}] ${m.shortFn || m.fnLabel || m.title}`
+        : `[${m.code}] ${m.fnLabel || m.title}`;
+      ctx.font = '900 9.6px ui-monospace, Menlo, monospace';
+      const rightReserve = hasFnBtn ? 74 : (rightBadge ? Math.ceil(ctx.measureText(rightBadge).width) + 8 : 0);
+      ctx.fillStyle = PB.Px.INK;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(fitLine(ctx, headLabel, bw - 16 - rightReserve), 22, 18);
+
+      if (rightBadge && !hasFnBtn) {
+        ctx.fillStyle = this.errorActive ? '#c94444' : '#2a9d6f';
+        ctx.textAlign = 'right';
+        ctx.fillText(rightBadge, 14 + bw - 8, 18);
+      }
+
+      // Línea 2: Meta funcional concreta (RTL / qué hace)
+      ctx.fillStyle = '#166544';
+      ctx.font = '900 8.5px ui-monospace, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(fitLine(ctx, m.goalText || '', bw - 16 - (hasFnBtn ? 74 : 0)), 22, 30);
+
+      // Línea 3: Subtítulo explicativo breve + badge derecho debajo del botón si existe
+      let badgeW3 = 0;
+      if (rightBadge && hasFnBtn) {
+        ctx.font = '900 8.2px ui-monospace, Menlo, monospace';
+        badgeW3 = Math.ceil(ctx.measureText(rightBadge).width) + 8;
+        ctx.fillStyle = this.errorActive ? '#c94444' : '#2a9d6f';
+        ctx.textAlign = 'right';
+        ctx.fillText(rightBadge, 14 + bw - 8, 41);
+      }
+      if (m.story) {
         ctx.fillStyle = '#5c4e68';
-        ctx.font = 'bold 8.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.font = 'bold 8.1px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
         ctx.textAlign = 'left';
-        sLines.forEach((ln, idx) => ctx.fillText(ln, 22, 34 + idx * 10));
+        ctx.fillText(fitLine(ctx, m.story, bw - 16 - badgeW3), 22, 42);
       }
     }
 
-    // ===== Bocadillo de CHIPPI animado (con soporte Inspector de Chips!) =====
+    // ===== Bocadillo de CHIPPI animado (con Inspector de Chips y Diagnósticos!) =====
     drawChippiBox(ctx, x, y, w, h, mood, title, text) {
       const insp = this.inspectedPart;
       const useInsp = insp && this.time <= insp.until;
-      const bg = useInsp ? '#e4fbf0' : '#fff8e7';
-      const effMood = useInsp ? 'happy' : mood;
+      const isWarn = useInsp && insp.kind === 'warn';
+      const bg = !useInsp ? '#fff8e7' : isWarn ? '#fff2c2' : '#e4fbf0';
+      const effMood = !useInsp ? mood : isWarn ? 'think' : 'happy';
       const effTitle = useInsp ? insp.customTitle : title;
       const effText = useInsp ? insp.customText : text;
 
@@ -488,16 +564,17 @@
 
       const tx = x + 60;
       const maxW = w - 70;
-      ctx.fillStyle = effMood === 'shock' ? '#c94444' : useInsp ? '#166544' : '#2f7bc4';
-      ctx.font = '900 9.5px ui-monospace, Menlo, monospace';
+      ctx.fillStyle = effMood === 'shock' ? '#c94444' : isWarn ? '#b45309' : useInsp ? '#166544' : '#2f7bc4';
+      ctx.font = '900 9.3px ui-monospace, Menlo, monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(effTitle, tx, y + 6);
+      ctx.fillText(fitLine(ctx, effTitle, maxW), tx, y + 6);
 
       ctx.fillStyle = PB.Px.INK;
-      ctx.font = 'bold 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.font = 'bold 9.8px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       const lines = wrapLines(ctx, stripHtml(effText), maxW).slice(0, 3);
-      lines.forEach((ln, i) => ctx.fillText(ln, tx, y + 19 + i * 12));
+      const stepY = lines.length >= 3 && h <= 56 ? 11 : 12;
+      lines.forEach((ln, i) => ctx.fillText(ln, tx, y + 18 + i * stepY));
 
       if (useInsp) {
         this.hit('inspect:clear', x, y, w, h);
@@ -801,12 +878,14 @@
       const hasInsp = !!(this.inspectedPart && this.time <= this.inspectedPart.until);
       const hasErr = !!(this.errorActive && sim.lastError);
       const mood = hasErr ? 'shock' : sim.finished ? 'cool' : sim.cycleIndex > 0 ? 'happy' : 'idle';
+      const fnPrefix = m.shortFn ? `${m.shortFn} · ` : '';
       const msgTitle = hasErr
         ? '¡ALERTA EN PLACA!'
-        : `T${app.selectedCycle + 1}: ${PB.formatRtl(cyc, '1bus')}`;
+        : `${fnPrefix}T${app.selectedCycle + 1}: ${PB.formatRtl(cyc, '1bus')}`;
+      const progressTxt = describeBuildProgress(m, app.program);
       const msgText = hasErr
         ? sim.lastError.msg
-        : m.coach;
+        : (progressTxt || m.coach);
       if (tutActive && !hasInsp) {
         PB.Px.drawPixelPanel(ctx, 18, dy + 8, w - 36, 46, '#fff8e7', 2);
         ctx.fillStyle = '#2f7bc4';
@@ -934,17 +1013,34 @@
       PB.Px.drawPixelBtn(ctx, 30 + bw, 272, bw, 44, 'Ctrl. Residual', lv.qFake === 'residual' ? 'coral' : 'cream', lv.qFake === 'residual', { fontSize: 10, led: lv.qFake === 'residual' });
       this.hit('lab:qFake:residual', 30 + bw, 272, bw, 44);
 
-      // Tarjeta comparativa CALL X vs RET en papel
-      PB.Px.drawPixelPanel(ctx, 22, 336, w - 44, 108, '#fff8e7', 2);
-      ctx.fillStyle = '#6c46bd';
-      ctx.font = '900 9.5px ui-monospace, Menlo, monospace';
-      ctx.fillText('✍️ CHULETA PILA EN RAM (CRECE HACIA ABAJO):', 32, 353);
-      ctx.fillStyle = PB.Px.INK;
-      ctx.font = 'bold 9.5px ui-monospace, Menlo, monospace';
-      ctx.fillText('CALL X:  SP ← SP − 1;  M[SP] ← PC;  PC ← X', 32, 375);
-      ctx.fillText('RET:     PC ← M[SP];   SP ← SP + 1', 32, 396);
-      ctx.fillStyle = '#166544';
-      ctx.fillText('(En RET primero lees M[SP] y luego subes SP+1)', 32, 418);
+      // Gráfico comparativo visual 2024 + Chuleta CALL vs RET
+      const cardY = 330;
+      const cardH = Math.min(138, (h - 72) - cardY);
+      if (cardH >= 80) {
+        PB.Px.drawPixelPanel(ctx, 22, cardY, w - 44, cardH, '#fff8e7', 2);
+        ctx.fillStyle = '#6c46bd';
+        ctx.font = '900 8.6px ui-monospace, Menlo, monospace';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillText('📊 COMPARATIVA EX. 2024 (ROM 180.000 b):', 30, cardY + 7);
+
+        const barW = w - 138;
+        [['Residual', 140900, '#ffbe0b', cardY + 22], ['Nanoprog.', 46200, '#52d198', cardY + 38]].forEach(([lbl, val, col, by]) => {
+          ctx.fillStyle = PB.Px.INK; ctx.font = '900 8px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
+          ctx.fillText(lbl, 30, by + 2);
+          ctx.fillStyle = PB.Px.INK; ctx.fillRect(88, by, barW, 11);
+          ctx.fillStyle = col; ctx.fillRect(89, by + 1, Math.max(8, Math.round((barW - 2) * (val / 180000))), 9);
+          ctx.fillStyle = '#166544'; ctx.textAlign = 'right';
+          ctx.fillText(`${(val / 1000).toFixed(1)}k`, w - 30, by + 2);
+        });
+
+        if (cardH >= 106) {
+          ctx.fillStyle = '#c94444'; ctx.textAlign = 'left'; ctx.font = '900 8.2px ui-monospace, Menlo, monospace';
+          ctx.fillText('⚠️ Existe μPC · "Nano-PC" NO existe', 30, cardY + 56);
+          ctx.fillStyle = PB.Px.INK; ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
+          ctx.fillText('CALL X: SP←SP−1; M[SP]←PC; PC←X', 30, cardY + 72);
+          ctx.fillText('RET:    PC←M[SP]; SP←SP+1', 30, cardY + 86);
+        }
+      }
 
       PB.Px.drawPixelBtn(ctx, 20, h - 64, w - 40, 46, '✓ VALIDAR TODO (CALL X + AUDITORÍA)', 'mint', false, { fontSize: 10.5 });
       this.hit('btn:validate', 20, h - 64, w - 40, 46);
@@ -1011,7 +1107,8 @@
 
       const dy = h - 222;
       PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-      this.drawChippiBox(ctx, 18, dy + 8, w - 36, 58, sim.regs.R2 === 0x0020 ? 'cool' : 'happy', `T1: ${PB.formatRtl(app.program[0], '3bus')}`, app.mission.coach);
+      const prog3 = describeBuildProgress(app.mission, app.program);
+      this.drawChippiBox(ctx, 18, dy + 8, w - 36, 58, sim.regs.R2 === 0x0020 ? 'cool' : 'happy', `${app.mission.shortFn || '3 BUSES'} · T1: ${PB.formatRtl(app.program[0], '3bus')}`, prog3 || app.mission.coach);
 
       const ops = [['ALU_ADD', 'ALU +'], ['ALU_SUB', 'ALU −'], ['ALU_XOR', 'ALU ⊕']];
       const ow = Math.floor((w - 46) / 3);
@@ -1047,8 +1144,9 @@
 
       this.drawGoalBanner(ctx, w, app, `${okCount}/5 CHIPS`);
 
-      // Placa esquemática de 1 Bus (y=58..384)
-      const stTop = 58, stH = 322;
+      // Placa esquemática de 1 Bus
+      const compact = h < 600;
+      const stTop = 58, stH = compact ? 308 : 322;
       PB.Px.drawPixelPanel(ctx, 12, stTop, w - 24, stH, '#2f7c5b', 3);
 
       const busX = Math.round(w * 0.40);
@@ -1070,7 +1168,7 @@
       ctx.fillStyle = '#ffbe0b'; ctx.fillRect(118, stTop + 50, busX - 122, 3);
 
       // Caja UC abajo a la izquierda
-      PB.Px.drawPixelPanel(ctx, 22, stTop + 226, 98, 78, '#9b72f2', 2);
+      PB.Px.drawPixelPanel(ctx, 22, stTop + 226, 98, compact ? 74 : 78, '#9b72f2', 2);
       ctx.fillStyle = '#ffffff'; ctx.font = '900 9.5px ui-monospace, Menlo, monospace';
       ctx.fillText('UNIDAD CTRL', 71, stTop + 244);
       ctx.font = 'bold 8px ui-monospace, Menlo, monospace';
@@ -1138,7 +1236,7 @@
       drawSocket('uc', 'IR', 22, stTop + 154, 98, 40, 'Opcode → UC');
 
       // Deck inferior: CHIPPI + Bandeja de 5 chips para soldar
-      const dy = 388;
+      const dy = compact ? 370 : 388;
       PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
 
       const chipDesc = {
@@ -1150,7 +1248,7 @@
       };
       const mood = okCount === 5 ? 'cool' : 'happy';
       const title = okCount === 5 ? '¡PLACA 1 BUS COMPLETA!' : `PIEZA ACTIVA: ${sel === 'MUX_Y' ? 'Y + MUX 4' : sel}`;
-      this.drawChippiBox(ctx, 18, dy + 8, w - 36, 58, mood, title, okCount === 5 ? 'Este es exactamente el dibujo de examen (2019, 2020 y 2024). ¡Valídalo!' : chipDesc[sel]);
+      this.drawChippiBox(ctx, 18, dy + (compact ? 5 : 8), w - 36, compact ? 50 : 58, mood, title, okCount === 5 ? 'Este es exactamente el dibujo de examen (2019, 2020 y 2024). ¡Valídalo!' : chipDesc[sel]);
 
       const tray = [
         ['MAR', 'MAR', 'mint'],
@@ -1160,107 +1258,140 @@
         ['IR', 'IR (opcode)', 'lavender'],
       ];
       const cw = Math.floor((w - 48) / 3);
+      const trayTop = dy + (compact ? 60 : 76);
+      const trayStep = compact ? 36 : 44;
+      const trayH = compact ? 32 : 38;
       tray.forEach(([k, lbl, pal], i) => {
         const col = i % 3;
         const row = Math.floor(i / 3);
         const bx = 18 + col * (cw + 6);
-        const by = dy + 76 + row * 44;
+        const by = trayTop + row * trayStep;
         const placedOk = Object.entries({ addr: 'MAR', data: 'MDR', aluA: 'MUX_Y', aluOut: 'Z', uc: 'IR' })
           .some(([sk, ek]) => ek === k && slots[sk] === k);
         const isSel = sel === k;
-        PB.Px.drawPixelBtn(ctx, bx, by, cw, 38, lbl, isSel ? 'coral' : placedOk ? pal : 'cream', isSel, {
+        PB.Px.drawPixelBtn(ctx, bx, by, cw, trayH, lbl, isSel ? 'coral' : placedOk ? pal : 'cream', isSel, {
           fontSize: 9,
           led: placedOk,
         });
-        this.hit(`dp:tray:${k}`, bx, by, cw, 38);
+        this.hit(`dp:tray:${k}`, bx, by, cw, trayH);
       });
-      PB.Px.drawPixelBtn(ctx, 18 + 2 * (cw + 6), dy + 120, cw, 38, '↺ LIMPIAR', 'slate', false, { fontSize: 9 });
-      this.hit('dp:clear', 18 + 2 * (cw + 6), dy + 120, cw, 38);
+      PB.Px.drawPixelBtn(ctx, 18 + 2 * (cw + 6), trayTop + trayStep, cw, trayH, '↺ LIMPIAR', 'slate', false, { fontSize: 9 });
+      this.hit('dp:clear', 18 + 2 * (cw + 6), trayTop + trayStep, cw, trayH);
 
-      PB.Px.drawPixelBtn(ctx, 18, h - 60, w - 36, 44, '✓ VALIDAR ESQUEMA DE 1 BUS', 'mint', false, { fontSize: 10.5 });
-      this.hit('btn:validate', 18, h - 60, w - 36, 44);
+      const valY = compact ? h - 52 : h - 60;
+      const valH = compact ? 40 : 44;
+      PB.Px.drawPixelBtn(ctx, 18, valY, w - 36, valH, '✓ VALIDAR ESQUEMA DE 1 BUS', 'mint', false, { fontSize: 10.5 });
+      this.hit('btn:validate', 18, valY, w - 36, valH);
     }
 
-    // ===== LAB 2.3: Ingeniería Inversa + Osciloscopio de la UC =====
+    // ===== LAB 2.3: Ingeniería Inversa + Explorador Visual UC =====
     drawLabRev(ctx, w, h, app) {
       const sim = app.sim;
       const lv = app.lab;
-      this.drawGoalBanner(ctx, w, app, `PASO ${sim.cycleIndex}/3`);
+      this.drawGoalBanner(ctx, w, app, lv.exploreMode ? 'EXPLORAR' : `PASO ${sim.cycleIndex}/3`);
+      if (lv.exploreMode && PB.LabExplorers) {
+        PB.LabExplorers.draw(ctx, w, h, app, this);
+        return;
+      }
+      if (PB.LabExplorers) PB.LabExplorers.drawModeBar(ctx, w, app, this);
 
-      // Arriba: R1, R2, Osciloscopio UC + RAM, MAR, MDR
-      PB.Px.drawPixelChip(ctx, 14, 58, 74, 36, 'R1', PB.hex(sim.regs.R1), { active: this.highlightNodes.has('R1'), small: true });
-      PB.Px.drawPixelChip(ctx, 14, 100, 74, 36, 'R2', PB.hex(sim.regs.R2), { active: this.highlightNodes.has('R2'), small: true });
+      const compact = h < 615;
+      // Arriba: R1, R2, RAM + Monitor Persistente de Traza T1..T3, MAR, MDR
+      PB.Px.drawPixelChip(ctx, 14, 84, 74, 32, 'R1', PB.hex(sim.regs.R1), { active: this.highlightNodes.has('R1'), small: true });
+      PB.Px.drawPixelChip(ctx, 14, 120, 74, 32, 'R2', PB.hex(sim.regs.R2), { active: this.highlightNodes.has('R2'), small: true });
 
-      // Mini-osciloscopio pixelado de la UC + RAM en el centro
       const midW = w - 196;
       const midX = 98;
-      PB.Px.drawPixelRam(ctx, midX + Math.round((midW - 76) / 2), 58, 76, 44, '0x0077', !!sim.memPending, this.highlightNodes.has('RAM'), false, this.time);
-      PB.Px.drawPixelPanel(ctx, midX, 106, midW, 32, '#2b2238', 2);
-      ctx.strokeStyle = '#52d198';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      for (let x = 0; x < midW - 12; x += 6) {
-        const sq = ((Math.floor((x + this.time * 40) / 14) % 2) === 0) ? -5 : 5;
-        const px = midX + 6 + x;
-        const py = 122 + sq;
-        if (x === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      PB.Px.drawPixelRam(ctx, midX + Math.round((midW - 76) / 2), 84, 76, 33, '0x0077', !!sim.memPending, this.highlightNodes.has('RAM'), false, this.time);
+
+      PB.Px.drawPixelPanel(ctx, midX, 120, midW, 34, '#2b2238', 2);
+      const traceLines = ['T1: MAR ← R1', 'T2: Read, WMFC', 'T3: R2 ← MDR'];
+      ctx.font = '900 7.4px ui-monospace, Menlo, monospace';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      if (sim.cycleIndex === 0) {
+        ctx.fillStyle = '#fff176'; ctx.textAlign = 'center';
+        ctx.fillText('Pulsa ▶ PASO DEMO', midX + midW / 2, 126);
+        ctx.fillStyle = '#9ef0cb';
+        ctx.fillText('para ver T1..T3', midX + midW / 2, 138);
+      } else {
+        traceLines.forEach((ln, idx) => {
+          const seen = sim.cycleIndex > idx;
+          const isNow = sim.cycleIndex === idx + 1;
+          ctx.fillStyle = isNow ? '#fff176' : seen ? '#9ef0cb' : '#697b8f';
+          ctx.fillText(seen ? `${isNow ? '▸' : '✓'}${ln}` : `· T${idx + 1}: ...`, midX + 5, 122 + idx * 10);
+        });
       }
-      ctx.stroke();
 
-      PB.Px.drawPixelChip(ctx, w - 88, 58, 74, 36, 'MAR', PB.hex(sim.regs.MAR), { active: this.highlightNodes.has('MAR'), small: true });
-      PB.Px.drawPixelChip(ctx, w - 88, 100, 74, 36, 'MDR', PB.hex(sim.regs.MDR), { active: this.highlightNodes.has('MDR'), small: true });
+      PB.Px.drawPixelChip(ctx, w - 88, 84, 74, 32, 'MAR', PB.hex(sim.regs.MAR), { active: this.highlightNodes.has('MAR'), small: true });
+      PB.Px.drawPixelChip(ctx, w - 88, 120, 74, 32, 'MDR', PB.hex(sim.regs.MDR), { active: this.highlightNodes.has('MDR'), small: true });
 
-      const dy = 146;
+      const dy = 158;
       PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-      const rtlNow = sim.cycleIndex > 0 ? `T${sim.cycleIndex}: ${sim.lastRtl}` : 'INGENIERÍA INVERSA (EX. 2022)';
-      this.drawChippiBox(ctx, 18, dy + 6, w - 36, 52, 'think', rtlNow, 'Pulsa ▶ PASO DEMO (3 pulsos) y deduce instrucción, entradas y traductor f(IR).');
+      const chH = compact ? 46 : 52;
+      const rtlNow = sim.cycleIndex > 0 ? `TRAZA ${sim.cycleIndex}/3 · T${sim.cycleIndex}: ${sim.lastRtl}` : 'TEST DE LA UC (EX. 2012/2022)';
+      this.drawChippiBox(ctx, 18, dy + 4, w - 36, chH, 'think', rtlNow, 'Ejecuta la traza T1..T3 y responde. Puedes volver arriba a 🔬 EXPLORAR UC cuando quieras.');
+
+      const btnY = dy + chH + 7;
+      const bw3 = Math.floor((w - 48) / 3);
+      PB.Px.drawPixelBtn(ctx, 18, btnY, bw3, 26, '▶ PASO DEMO', 'coral', false, { fontSize: 8.4 });
+      this.hit('btn:step', 18, btnY, bw3, 26);
+      PB.Px.drawPixelBtn(ctx, 24 + bw3, btnY, bw3, 26, '▶▶ 3 PASOS', 'sky', false, { fontSize: 8.4 });
+      this.hit('rev:play3', 24 + bw3, btnY, bw3, 26);
+      PB.Px.drawPixelBtn(ctx, 30 + bw3 * 2, btnY, bw3, 26, '↺ REINICIAR', 'cream', false, { fontSize: 8.4 });
+      this.hit('btn:reset', 30 + bw3 * 2, btnY, bw3, 26);
 
       const sbw = Math.floor((w - 42) / 2);
-      PB.Px.drawPixelBtn(ctx, 18, dy + 64, sbw, 30, '▶ PASO DEMO', 'coral', false, { fontSize: 9.5 });
-      this.hit('btn:step', 18, dy + 64, sbw, 30);
-      PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 64, sbw, 30, '↺ REINICIAR', 'cream', false, { fontSize: 9.5 });
-      this.hit('btn:reset', 24 + sbw, dy + 64, sbw, 30);
-
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-      ctx.fillText('1) ¿Qué instrucción máquina ejecuta?', 18, dy + 108);
+      const q1Y = btnY + 37;
+      const rPitch = compact ? 29 : 31;
+      const rH = compact ? 25 : 27;
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText('1) Viendo T1→T3 ((R1) = RAM[R1]), ¿qué instrucción es?', 18, q1Y);
       const opts = [['load_ind', 'LOAD (R1) → R2'], ['store_ind', 'STORE R2 → (R1)'], ['mov', 'MOV R1 → R2'], ['add', 'ADD (R1), R2']];
       opts.forEach(([v, lbl], i) => {
         const bx = 18 + (i % 2) * (sbw + 6);
-        const by = dy + 118 + Math.floor(i / 2) * 34;
+        const by = q1Y + 5 + Math.floor(i / 2) * rPitch;
         const on = lv.instr === v;
-        PB.Px.drawPixelBtn(ctx, bx, by, sbw, 29, lbl, on ? 'sky' : 'cream', on, { fontSize: 9, led: on });
-        this.hit(`lab:instr:${v}`, bx, by, sbw, 29);
+        PB.Px.drawPixelBtn(ctx, bx, by, sbw, rH, lbl, on ? 'sky' : 'cream', on, { fontSize: 8.6, led: on });
+        this.hit(`lab:instr:${v}`, bx, by, sbw, rH);
       });
 
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-      ctx.fillText('2) Marca las 3 señales que ENTRAN a la UC:', 18, dy + 198);
+      const q2Y = q1Y + 5 + rPitch * 2 + 12;
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
+      ctx.fillText('2) Marca las 3 señales que ENTRAN a la UC:', 18, q2Y);
       const ins = lv.ucInputs || [];
       const uo = [['IR', 'IR (opcode)'], ['PC', 'PC'], ['FLAGS', 'Flags ALU'], ['TRISTATE', 'Triestado'], ['CLK', 'Reloj CLK'], ['PORTS', 'Puertos E/S']];
       const uw = Math.floor((w - 48) / 3);
       uo.forEach(([v, lbl], i) => {
         const bx = 18 + (i % 3) * (uw + 6);
-        const by = dy + 208 + Math.floor(i / 3) * 34;
+        const by = q2Y + 5 + Math.floor(i / 3) * rPitch;
         const on = ins.includes(v);
-        PB.Px.drawPixelBtn(ctx, bx, by, uw, 29, lbl, on ? 'mint' : 'cream', on, { fontSize: 8.5, led: on });
-        this.hit(`labtog:ucInputs:${v}`, bx, by, uw, 29);
+        PB.Px.drawPixelBtn(ctx, bx, by, uw, rH, lbl, on ? 'mint' : 'cream', on, { fontSize: 8.2, led: on });
+        this.hit(`labtog:ucInputs:${v}`, bx, by, uw, rH);
       });
 
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-      ctx.fillText('3) ¿Qué circuito traduce f(IR) a dir. inicial (Ex. 2012)?', 18, dy + 288);
-      PB.Px.drawPixelBtn(ctx, 18, dy + 298, sbw, 32, 'Memoria ROM / PLA', lv.mapper === 'rom_pla' ? 'mint' : 'cream', lv.mapper === 'rom_pla', { fontSize: 9, led: lv.mapper === 'rom_pla' });
-      this.hit('lab:mapper:rom_pla', 18, dy + 298, sbw, 32);
-      PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 298, sbw, 32, 'Un Contador / Reg.', lv.mapper === 'counter' ? 'coral' : 'cream', lv.mapper === 'counter', { fontSize: 9, led: lv.mapper === 'counter' });
-      this.hit('lab:mapper:counter', 24 + sbw, dy + 298, sbw, 32);
+      const q3Y = q2Y + 5 + rPitch * 2 + 12;
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
+      ctx.fillText('3) Traductor f(IR) (opcode → dir. inicial en ROM):', 18, q3Y);
+      PB.Px.drawPixelBtn(ctx, 18, q3Y + 5, sbw, 28, 'Memoria ROM / PLA', lv.mapper === 'rom_pla' ? 'mint' : 'cream', lv.mapper === 'rom_pla', { fontSize: 8.6, led: lv.mapper === 'rom_pla' });
+      this.hit('lab:mapper:rom_pla', 18, q3Y + 5, sbw, 28);
+      PB.Px.drawPixelBtn(ctx, 24 + sbw, q3Y + 5, sbw, 28, 'Un Contador (+1)', lv.mapper === 'counter' ? 'coral' : 'cream', lv.mapper === 'counter', { fontSize: 8.6, led: lv.mapper === 'counter' });
+      this.hit('lab:mapper:counter', 24 + sbw, q3Y + 5, sbw, 28);
 
-      PB.Px.drawPixelBtn(ctx, 18, h - 58, w - 36, 42, '✓ VALIDAR LABORATORIO UC', 'mint', false, { fontSize: 10.5 });
-      this.hit('btn:validate', 18, h - 58, w - 36, 42);
+      const valY = h - 50;
+      PB.Px.drawPixelBtn(ctx, 18, valY, w - 36, 38, '✓ VALIDAR LABORATORIO UC', 'mint', false, { fontSize: 10.5 });
+      this.hit('btn:validate', 18, valY, w - 36, 38);
     }
 
-    // ===== LAB 3.2: Tanenbaum Mic-1 (Rotor φ1..φ4 + PERC −35b + Horiz vs Vert) =====
+    // ===== LAB 3.2: Tanenbaum Mic-1 (Explorador Visual + Test 3 pestañas) =====
     drawLabMic1(ctx, w, h, app) {
       const lv = app.lab;
       const tab = lv.tab || 0;
-      this.drawGoalBanner(ctx, w, app, 'TANENBAUM');
+      this.drawGoalBanner(ctx, w, app, lv.exploreMode ? 'EXPLORAR' : 'TEST MIC-1');
+      if (lv.exploreMode && PB.LabExplorers) {
+        PB.LabExplorers.draw(ctx, w, h, app, this);
+        return;
+      }
+      if (PB.LabExplorers) PB.LabExplorers.drawModeBar(ctx, w, app, this);
 
       const slots = lv.slots || ['fetch', 'alu', 'latches', 'busc'];
       const okA = ['fetch', 'latches', 'alu', 'busc'].every((v, i) => slots[i] === v);
@@ -1270,193 +1401,237 @@
       const tw = Math.floor((w - 40) / 3);
       [['0', 'A · φ1..φ4', okA], ['1', 'B · PERC 35b', okB], ['2', 'C · Horiz/Vert', okC]].forEach(([v, lbl, done], i) => {
         const x = 14 + i * (tw + 6);
-        PB.Px.drawPixelBtn(ctx, x, 56, tw, 30, lbl, tab === Number(v) ? 'coral' : done ? 'mint' : 'cream', tab === Number(v), { fontSize: 9 });
-        this.hit(`lab:tab:${v}`, x, 56, tw, 30);
+        PB.Px.drawPixelBtn(ctx, x, 85, tw, 26, lbl, tab === Number(v) ? 'coral' : done ? 'mint' : 'cream', tab === Number(v), { fontSize: 8.6 });
+        this.hit(`lab:tab:${v}`, x, 85, tw, 26);
       });
 
       const map = { fetch: 'Fetch μinst', latches: 'Latches A/B', alu: 'ALU+Desp+MAR', busc: 'Bus C+Next' };
       const colors = ['sky', 'coral', 'sun', 'mint'];
+      const valY = h - 50;
 
       if (tab === 0) {
-        // Rotor pixel art animado de 4 fases arriba (y=94..198)
         const activePhase = Math.floor(this.time * 1.6) % 4;
-        const cw = Math.floor((w - 44) / 4);
+        const cw = Math.floor((w - 50) / 4);
         slots.forEach((v, i) => {
-          const x = 14 + i * (cw + 5);
+          const x = 14 + i * (cw + 7);
           const glowing = i === activePhase;
-          PB.Px.drawPixelBtn(ctx, x, 96, cw, 66, `φ${i + 1}`, colors[i], false, { fontSize: 15, active: glowing });
+          PB.Px.drawPixelBtn(ctx, x, 116, cw, 52, `φ${i + 1}`, colors[i], false, { fontSize: 13.5, active: glowing });
           ctx.fillStyle = PB.Px.INK;
-          ctx.font = 'bold 7.8px ui-monospace, Menlo, monospace';
+          ctx.font = 'bold 7.2px ui-monospace, Menlo, monospace';
           ctx.textAlign = 'center';
-          ctx.fillText(map[v].slice(0, 11), x + cw / 2, 148);
-          this.hit(`labcyc:${i}`, x, 96, cw, 66);
+          ctx.fillText(map[v].slice(0, 11), x + cw / 2, 157);
+          this.hit(`labcyc:${i}`, x, 116, cw, 52);
+          if (i < 3) {
+            ctx.fillStyle = '#fff176';
+            ctx.font = '900 10px ui-monospace, Menlo, monospace';
+            ctx.fillText('▶', x + cw + 3.5, 142);
+          }
         });
 
-        const dy = 176;
+        const dy = 174;
         PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-        this.drawChippiBox(ctx, 18, dy + 8, w - 36, 56, okA ? 'cool' : 'happy', 'RELOJ DE 4 FASES (P.16-17)', okA ? '¡Orden perfecto! Pasa a la pestaña B (PERC 35b).' : 'Toca cada fila φ1..φ4 para ordenar los 4 subciclos de Mic-1.');
+        this.drawChippiBox(ctx, 18, dy + 6, w - 36, 50, okA ? 'cool' : 'happy', 'RELOJ MIC-1 EN 4 SUBCICLOS (φ1→φ4)', okA ? '¡Orden perfecto! Pasa a la pestaña B (PERC 35b).' : 'Ordena φ1..φ4 (si dudas, toca arriba 🔬 1. EXPLORAR MIC-1).');
 
         slots.forEach((v, i) => {
-          const y = dy + 74 + i * 46;
-          PB.Px.drawPixelPanel(ctx, 18, y, w - 36, 38, i === activePhase ? '#fff6c4' : '#fff8e7', 2);
-          ctx.fillStyle = PB.Px.INK; ctx.font = '900 10.5px ui-monospace, Menlo, monospace';
-          ctx.textAlign = 'left'; ctx.fillText(`Subciclo φ${i + 1}`, 28, y + 20);
-          PB.Px.drawPixelBtn(ctx, w - 166, y + 4, 140, 30, map[v], colors[i], false, { fontSize: 9.5 });
-          this.hit(`labcyc:${i}`, w - 166, y + 4, 140, 30);
+          const y = dy + 62 + i * 36;
+          PB.Px.drawPixelPanel(ctx, 18, y, w - 36, 31, i === activePhase ? '#fff6c4' : '#fff8e7', 2);
+          ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.6px ui-monospace, Menlo, monospace';
+          ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+          ctx.fillText(`Paso ${i + 1} · φ${i + 1}`, 26, y + 16);
+          PB.Px.drawPixelBtn(ctx, w - 166, y + 3, 140, 25, map[v], colors[i], false, { fontSize: 9 });
+          this.hit(`labcyc:${i}`, w - 166, y + 3, 140, 25);
         });
+
+        const glossY = dy + 210;
+        const availH = valY - 6 - glossY;
+        if (availH >= 52) {
+          const gh = Math.min(96, availH);
+          PB.Px.drawPixelPanel(ctx, 18, glossY, w - 36, gh, '#fff8e7', 2);
+          ctx.fillStyle = '#6c46bd'; ctx.font = '900 8.3px ui-monospace, Menlo, monospace';
+          ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+          ctx.fillText('📖 RESUMEN MIC-1:', 26, glossY + 6);
+          const defs = [
+            '• Fetch μinst: lee la microinstrucción actual de la ROM.',
+            '• Latches A/B: registros → Buses A y B (entrada ALU).',
+            '• ALU+Desp+MAR: opera ALU/Desplazador y carga MAR.',
+            '• Bus C+Next: escribe por Bus C y calcula sig. μPC.',
+          ];
+          ctx.fillStyle = PB.Px.INK;
+          ctx.font = 'bold 8.3px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          const rowGap = gh >= 84 ? 17 : 13;
+          const maxRows = gh >= 84 ? 4 : Math.max(2, Math.floor((gh - 18) / rowGap));
+          defs.slice(0, maxRows).forEach((d, idx) => ctx.fillText(fitLine(ctx, d, w - 52), 26, glossY + 19 + idx * rowGap));
+        }
       } else if (tab === 1) {
-        // Máquina codificadora 48b -> 13b (-35b!)
         const bits = lv.percBits !== undefined ? lv.percBits : 4;
-        PB.Px.drawPixelPanel(ctx, 14, 94, w - 28, 86, '#cce9ff', 3);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-        ctx.fillText('16 REGS × 3 BUSES (A, B, C) · EX. ENE 2019 TT#21', w / 2, 110);
-        PB.Px.drawPixelPanel(ctx, 24, 122, 120, 44, '#ffd6dc', 2);
-        ctx.fillStyle = PB.Px.INK; ctx.fillText('SIN CODIFICAR', 84, 138);
-        ctx.fillText('16+16+16 = 48 b', 84, 154);
+        PB.Px.drawPixelPanel(ctx, 14, 116, w - 28, 74, '#cce9ff', 3);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 8.8px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('MIC-1: 16 REGS (2⁴=16) × 3 BUSES · EX. ENE 2019', w / 2, 128);
+        PB.Px.drawPixelPanel(ctx, 22, 138, 126, 44, '#ffd6dc', 2);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 8.3px ui-monospace, Menlo, monospace';
+        ctx.fillText('SIN CODIFICAR', 85, 151);
+        ctx.fillText('16+16+16 = 48 b', 85, 168);
 
-        PB.Px.drawPixelPanel(ctx, w - 172, 122, 148, 44, bits === 5 ? '#d2fae5' : '#fff0b3', 2);
-        ctx.fillStyle = PB.Px.INK; ctx.fillText('CODIFICADO + PERC', w - 98, 138);
-        ctx.fillText(`4 + 4 + ${bits} = ${8 + bits} b`, w - 98, 154);
+        PB.Px.drawPixelPanel(ctx, w - 176, 138, 154, 44, bits === 5 ? '#d2fae5' : '#fff0b3', 2);
+        ctx.fillStyle = PB.Px.INK;
+        ctx.fillText('CODIFICADO + PERC', w - 99, 151);
+        ctx.fillText(`A(4)+B(4)+C(${bits}) = ${8 + bits} b`, w - 99, 168);
 
-        const dy = 192;
+        const dy = 196;
         PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-        this.drawChippiBox(ctx, 18, dy + 8, w - 36, 56, okB ? 'cool' : 'think', 'SEÑAL PERC (PERMISO DE C)', 'En A y B siempre lees algún reg (4b), pero en C a veces NO escribes.');
+        this.drawChippiBox(ctx, 18, dy + 6, w - 36, 52, okB ? 'cool' : 'think', 'SEÑAL PERC (PERMISO BUS C)', 'En Bus C a veces NO quieres escribir en ningún registro → añade +1 bit PERC.');
 
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 10px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-        ctx.fillText('1) Bits para Bus C (16 regs + NO escribir):', 18, dy + 80);
-        PB.Px.drawPixelPanel(ctx, 18, dy + 90, w - 36, 48, '#fff8e7', 2);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 13px ui-monospace, Menlo, monospace';
-        ctx.fillText(`${bits} bits ${bits === 5 ? '(4b + 1b PERC ✓)' : '(sin estado reposo!)'}`, 28, dy + 115);
-        PB.Px.drawPixelBtn(ctx, w - 106, dy + 97, 36, 34, '−', 'cream', false, { fontSize: 16 });
-        this.hit('labstep:percBits:-1', w - 106, dy + 97, 36, 34);
-        PB.Px.drawPixelBtn(ctx, w - 64, dy + 97, 36, 34, '+', 'sun', false, { fontSize: 16 });
-        this.hit('labstep:percBits:1', w - 64, dy + 97, 36, 34);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        ctx.fillText('1) Bits del Bus C (4b reg + 1b PERC para NO escribir):', 18, dy + 74);
+        PB.Px.drawPixelPanel(ctx, 18, dy + 80, w - 36, 42, '#fff8e7', 2);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 11.5px ui-monospace, Menlo, monospace'; ctx.textBaseline = 'middle';
+        ctx.fillText(`${bits} bits ${bits === 5 ? '(4b + 1b PERC ✓)' : '(sin opción NO escribir!)'}`, 26, dy + 101);
+        PB.Px.drawPixelBtn(ctx, w - 106, dy + 85, 36, 32, '−', 'cream', false, { fontSize: 16 });
+        this.hit('labstep:percBits:-1', w - 106, dy + 85, 36, 32);
+        PB.Px.drawPixelBtn(ctx, w - 64, dy + 85, 36, 32, '+', 'sun', false, { fontSize: 16 });
+        this.hit('labstep:percBits:1', w - 64, dy + 85, 36, 32);
 
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 10px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-        ctx.fillText('2) ¿Cuántos bits AHORRA en los 3 buses (48 → 13)?', 18, dy + 160);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        ctx.fillText(`2) Ahorro total por μinst (48 − ${8 + bits} codificados):`, 18, dy + 140);
         const sw = Math.floor((w - 46) / 3);
         [['35', '35 bits'], ['36', '36 bits'], ['29', '29 bits']].forEach(([v, lbl], i) => {
           const on = lv.saveBits === v;
-          PB.Px.drawPixelBtn(ctx, 18 + i * (sw + 5), dy + 172, sw, 40, lbl, on ? (v === '35' ? 'mint' : 'coral') : 'cream', on, { led: on, fontSize: 10 });
-          this.hit(`lab:saveBits:${v}`, 18 + i * (sw + 5), dy + 172, sw, 40);
+          PB.Px.drawPixelBtn(ctx, 18 + i * (sw + 5), dy + 148, sw, 36, lbl, on ? (v === '35' ? 'mint' : 'coral') : 'cream', on, { led: on, fontSize: 10 });
+          this.hit(`lab:saveBits:${v}`, 18 + i * (sw + 5), dy + 148, sw, 36);
         });
       } else {
-        // Tab C: Horizontal (32b) vs Vertical (12b) Ex. Ene 2024 TT#12-13
         const cw = Math.floor((w - 38) / 2);
-        PB.Px.drawPixelPanel(ctx, 14, 94, cw, 88, '#d2fae5', 3);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-        ctx.fillText('HORIZONTAL (32b)', 14 + cw / 2, 110);
-        ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
-        ctx.fillText('79×32 = 2528 b', 14 + cw / 2, 126);
+        PB.Px.drawPixelPanel(ctx, 14, 116, cw, 76, '#d2fae5', 3);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('HORIZONTAL (32b)', 14 + cw / 2, 128);
+        ctx.font = 'bold 7.8px ui-monospace, Menlo, monospace';
+        ctx.fillText('Poco codif. · Paralela', 14 + cw / 2, 142);
         ctx.fillStyle = '#166544';
-        ctx.fillText('1: pc:=pc+1; rd;', 14 + cw / 2, 148);
-        ctx.fillText('(¡1 sola línea!)', 14 + cw / 2, 164);
+        ctx.fillText('1: pc:=pc+1; rd;', 14 + cw / 2, 160);
+        ctx.fillText('(1 sola línea)', 14 + cw / 2, 175);
 
         const rx = 24 + cw;
-        PB.Px.drawPixelPanel(ctx, rx, 94, cw, 88, '#fff0b3', 3);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace';
-        ctx.fillText('VERTICAL (12b)', rx + cw / 2, 110);
-        ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
-        ctx.fillText('160×12 = 1920 b', rx + cw / 2, 126);
+        PB.Px.drawPixelPanel(ctx, rx, 116, cw, 76, '#fff0b3', 3);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace';
+        ctx.fillText('VERTICAL (12b)', rx + cw / 2, 128);
+        ctx.font = 'bold 7.8px ui-monospace, Menlo, monospace';
+        ctx.fillText('Muy codif. · 1 orden/lín', rx + cw / 2, 142);
         ctx.fillStyle = '#c94444';
-        ctx.fillText('1: rd;  (LD_2)', rx + cw / 2, 148);
-        ctx.fillText('2: pc:=pc+1; (ADD)', rx + cw / 2, 164);
+        ctx.fillText('1: rd;  (LD_2)', rx + cw / 2, 160);
+        ctx.fillText('2: pc:=pc+1; (ADD)', rx + cw / 2, 175);
 
-        const dy = 194;
+        const dy = 198;
         PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-        this.drawChippiBox(ctx, 18, dy + 8, w - 36, 56, okC ? 'cool' : 'think', 'EX. ENERO 2024 · TT#12 Y #13', 'Dos preguntas reales seguidas del último examen sobre Tanenbaum.');
+        this.drawChippiBox(ctx, 18, dy + 6, w - 36, 52, okC ? 'cool' : 'think', 'HORIZONTAL vs VERTICAL (EX. 2024)', 'LODD/ADDD son instrucciones ASM en RAM; band()/inv() son microórdenes internas de la ROM.');
 
         const sbw = Math.floor((w - 42) / 2);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-        ctx.fillText('1) ¿Por qué Vertical parte "pc:=pc+1; rd" en 2 líneas?', 18, dy + 80);
-        PB.Px.drawPixelBtn(ctx, 18, dy + 92, sbw, 40, 'Falta paralelismo', lv.hvWhy === 'no_par' ? 'mint' : 'cream', lv.hvWhy === 'no_par', { fontSize: 9, led: lv.hvWhy === 'no_par' });
-        this.hit('lab:hvWhy:no_par', 18, dy + 92, sbw, 40);
-        PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 92, sbw, 40, 'Errata de impresión', lv.hvWhy === 'errata' ? 'coral' : 'cream', lv.hvWhy === 'errata', { fontSize: 9, led: lv.hvWhy === 'errata' });
-        this.hit('lab:hvWhy:errata', 24 + sbw, dy + 92, sbw, 40);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 8.8px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        ctx.fillText('1) ¿Por qué Vertical (12b) parte "pc:=pc+1; rd" en 2?', 18, dy + 74);
+        PB.Px.drawPixelBtn(ctx, 18, dy + 82, sbw, 36, 'Falta paralelismo', lv.hvWhy === 'no_par' ? 'mint' : 'cream', lv.hvWhy === 'no_par', { fontSize: 8.8, led: lv.hvWhy === 'no_par' });
+        this.hit('lab:hvWhy:no_par', 18, dy + 82, sbw, 36);
+        PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 82, sbw, 36, 'Errata de impresión', lv.hvWhy === 'errata' ? 'coral' : 'cream', lv.hvWhy === 'errata', { fontSize: 8.8, led: lv.hvWhy === 'errata' });
+        this.hit('lab:hvWhy:errata', 24 + sbw, dy + 82, sbw, 36);
 
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-        ctx.fillText('2) En Mic-1, LODD/ADDD frente a band/inv son:', 18, dy + 152);
-        PB.Px.drawPixelBtn(ctx, 18, dy + 164, sbw, 40, 'ASM vs Microcódigo', lv.isaVsMicro === 'isa_micro' ? 'mint' : 'cream', lv.isaVsMicro === 'isa_micro', { fontSize: 9, led: lv.isaVsMicro === 'isa_micro' });
-        this.hit('lab:isaVsMicro:isa_micro', 18, dy + 164, sbw, 40);
-        PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 164, sbw, 40, 'Microcódigo vs ASM', lv.isaVsMicro === 'rev' ? 'coral' : 'cream', lv.isaVsMicro === 'rev', { fontSize: 9, led: lv.isaVsMicro === 'rev' });
-        this.hit('lab:isaVsMicro:rev', 24 + sbw, dy + 164, sbw, 40);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 8.8px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
+        ctx.fillText('2) En Mic-1, LODD/ADDD frente a band()/inv() son:', 18, dy + 136);
+        PB.Px.drawPixelBtn(ctx, 18, dy + 144, sbw, 36, 'ASM vs Microcódigo', lv.isaVsMicro === 'isa_micro' ? 'mint' : 'cream', lv.isaVsMicro === 'isa_micro', { fontSize: 8.6, led: lv.isaVsMicro === 'isa_micro' });
+        this.hit('lab:isaVsMicro:isa_micro', 18, dy + 144, sbw, 36);
+        PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 144, sbw, 36, 'Microcódigo vs ASM', lv.isaVsMicro === 'rev' ? 'coral' : 'cream', lv.isaVsMicro === 'rev', { fontSize: 8.6, led: lv.isaVsMicro === 'rev' });
+        this.hit('lab:isaVsMicro:rev', 24 + sbw, dy + 144, sbw, 36);
       }
 
-      PB.Px.drawPixelBtn(ctx, 18, h - 60, w - 36, 44, '✓ VALIDAR TANENBAUM MIC-1', 'mint', false, { fontSize: 10.5 });
-      this.hit('btn:validate', 18, h - 60, w - 36, 44);
+      PB.Px.drawPixelBtn(ctx, 18, valY, w - 36, 38, '✓ VALIDAR TANENBAUM MIC-1', 'mint', false, { fontSize: 10.5 });
+      this.hit('btn:validate', 18, valY, w - 36, 38);
     }
 
     // ===== LAB 4.1: Cableada (PLA + Fusibles + ODE) vs Microprogramada (ROM) =====
     drawLabHwMp(ctx, w, h, app) {
       const lv = app.lab;
-      this.drawGoalBanner(ctx, w, app, 'PLA vs ROM');
-      const bw = Math.floor((w - 38) / 2);
+      this.drawGoalBanner(ctx, w, app, lv.exploreMode ? 'EXPLORAR' : 'PLA vs ROM');
+      if (lv.exploreMode && PB.LabExplorers) {
+        PB.LabExplorers.draw(ctx, w, h, app, this);
+        return;
+      }
+      if (PB.LabExplorers) PB.LabExplorers.drawModeBar(ctx, w, app, this);
 
-      // Izquierda: PLA con sprites de fusibles reales!
-      PB.Px.drawPixelPanel(ctx, 14, 58, bw, 118, lv.rewire ? '#ffd6dc' : '#fff0b3', 3);
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 10px ui-monospace, Menlo, monospace';
-      ctx.textAlign = 'center'; ctx.fillText('CABLEADA (PLA)', 14 + bw / 2, 73);
-      for (let r = 0; r < 4; r++) {
+      const compact = h < 615;
+      const bw = Math.floor((w - 38) / 2);
+      const topH = compact ? 88 : 106;
+
+      PB.Px.drawPixelPanel(ctx, 14, 85, bw, topH, lv.rewire ? '#ffd6dc' : '#fff0b3', 3);
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.2px ui-monospace, Menlo, monospace';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('CABLEADA (PLA)', 14 + bw / 2, 98);
+      const rowsP = compact ? 3 : 4;
+      for (let r = 0; r < rowsP; r++) {
         ctx.fillStyle = '#8f582c';
-        ctx.fillRect(24, 88 + r * 16, bw - 20, 2);
+        ctx.fillRect(24, 110 + r * 15, bw - 20, 2);
         for (let c = 0; c < 4; c++) {
           const burnt = lv.rewire && (r === 1 || r === 2) && (c + r) % 2 === 0;
-          PB.Px.drawSprite(ctx, burnt ? 'fuse_burnt' : 'fuse_ok', 28 + c * 32, 85 + r * 16, 2);
+          PB.Px.drawSprite(ctx, burnt ? 'fuse_burnt' : 'fuse_ok', 28 + c * 32, 107 + r * 15, 2);
         }
       }
-      ctx.fillStyle = lv.rewire ? '#c94444' : PB.Px.INK; ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
-      ctx.fillText(lv.rewire ? '¡FUSIBLES QUEMADOS!' : '+Rápida · Rígida', 14 + bw / 2, 162);
+      ctx.fillStyle = lv.rewire ? '#c94444' : PB.Px.INK; ctx.font = 'bold 8.2px ui-monospace, Menlo, monospace';
+      ctx.fillText(lv.rewire ? '¡FUSIBLES QUEMADOS!' : '+Rápida · Rígida', 14 + bw / 2, 85 + topH - 11);
 
-      // Derecha: ROM
       const rx = 24 + bw;
-      PB.Px.drawPixelPanel(ctx, rx, 58, bw, 118, '#d2fae5', 3);
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 10px ui-monospace, Menlo, monospace';
-      ctx.fillText('MICROPROG. (ROM)', rx + bw / 2, 73);
-      for (let r = 0; r < 5; r++) {
+      PB.Px.drawPixelPanel(ctx, rx, 85, bw, topH, '#d2fae5', 3);
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.2px ui-monospace, Menlo, monospace';
+      ctx.fillText('MICROPROG. (ROM)', rx + bw / 2, 98);
+      const rowsR = compact ? 4 : 5;
+      for (let r = 0; r < rowsR; r++) {
         const edited = lv.rewire && r === 2;
         ctx.fillStyle = edited ? '#ffbe0b' : '#2b2238';
-        ctx.fillRect(rx + 16, 86 + r * 13, bw - 32, 9);
+        ctx.fillRect(rx + 16, 108 + r * 12, bw - 32, 9);
         ctx.fillStyle = edited ? PB.Px.INK : '#9ef0cb';
-        ctx.font = 'bold 7.5px ui-monospace, Menlo, monospace';
-        ctx.fillText(edited ? '10110010 (EDIT ✓)' : '01001101', rx + bw / 2, 91 + r * 13);
+        ctx.font = 'bold 7.2px ui-monospace, Menlo, monospace';
+        ctx.fillText(edited ? '10110010 (EDIT ✓)' : '01001101', rx + bw / 2, 113 + r * 12);
       }
-      ctx.fillStyle = '#166544'; ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
-      ctx.fillText(lv.rewire ? 'Edita 1 fila ROM ✓' : 'Flexible · +Lenta', rx + bw / 2, 162);
+      ctx.fillStyle = '#166544'; ctx.font = 'bold 8.2px ui-monospace, Menlo, monospace';
+      ctx.fillText(lv.rewire ? 'Edita 1 fila ROM ✓' : 'Flexible · +Lenta', rx + bw / 2, 85 + topH - 11);
 
-      const dy = 186;
+      const dy = 85 + topH + 6;
       PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-      this.drawChippiBox(ctx, 18, dy + 6, w - 36, 54, lv.rewire ? 'shock' : 'think', 'DISEÑO DE LA UC Y FLUJO ODE', 'Pulsa ⚡ para cambiar una instrucción y asigna cada arquitectura.');
+      const chH = compact ? 46 : 52;
+      this.drawChippiBox(ctx, 18, dy + 4, w - 36, chH, lv.rewire ? 'shock' : 'think', 'TEST UC CABLEADA vs MICROPROG.', 'Asigna cada arquitectura y el flujo ODE (puedes volver a 🔬 EXPLORAR arriba).');
 
-      PB.Px.drawPixelBtn(ctx, 18, dy + 66, w - 36, 34, lv.rewire ? '↺ RESTAURAR PLA ORIGINAL' : '⚡ SIMULAR CAMBIO DE ISA', 'sun', !!lv.rewire, { fontSize: 10 });
-      this.hit('labflip:rewire', 18, dy + 66, w - 36, 34);
+      const rwY = dy + chH + 7;
+      const rwH = compact ? 28 : 32;
+      PB.Px.drawPixelBtn(ctx, 18, rwY, w - 36, rwH, lv.rewire ? '↺ RESTAURAR PLA ORIGINAL' : '⚡ SIMULAR CAMBIO DE ISA', 'sun', !!lv.rewire, { fontSize: 9.2 });
+      this.hit('labflip:rewire', 18, rwY, w - 36, rwH);
 
       const sbw = Math.floor((w - 42) / 2);
-      ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 9.5px ui-monospace, Menlo, monospace';
-      ctx.fillText('1) RISC sencillo que exige velocidad máxima:', 18, dy + 114);
-      PB.Px.drawPixelBtn(ctx, 18, dy + 124, sbw, 36, 'Cableada PLA', lv.c1 === 'hw' ? 'mint' : 'cream', lv.c1 === 'hw', { led: lv.c1 === 'hw', fontSize: 9.5 });
-      this.hit('lab:c1:hw', 18, dy + 124, sbw, 36);
-      PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 124, sbw, 36, 'Microprog. ROM', lv.c1 === 'mp' ? 'coral' : 'cream', lv.c1 === 'mp', { led: lv.c1 === 'mp', fontSize: 9.5 });
-      this.hit('lab:c1:mp', 24 + sbw, dy + 124, sbw, 36);
+      const qPitch = compact ? 52 : 58;
+      const bH = compact ? 30 : 34;
+      const q1Y = rwY + rwH + 14;
+      ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.font = '900 9px ui-monospace, Menlo, monospace';
+      ctx.fillText('1) RISC sencillo que exige velocidad máxima:', 18, q1Y);
+      PB.Px.drawPixelBtn(ctx, 18, q1Y + 5, sbw, bH, 'Cableada PLA', lv.c1 === 'hw' ? 'mint' : 'cream', lv.c1 === 'hw', { led: lv.c1 === 'hw', fontSize: 9 });
+      this.hit('lab:c1:hw', 18, q1Y + 5, sbw, bH);
+      PB.Px.drawPixelBtn(ctx, 24 + sbw, q1Y + 5, sbw, bH, 'Microprog. ROM', lv.c1 === 'mp' ? 'coral' : 'cream', lv.c1 === 'mp', { led: lv.c1 === 'mp', fontSize: 9 });
+      this.hit('lab:c1:mp', 24 + sbw, q1Y + 5, sbw, bH);
 
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-      ctx.fillText('2) CISC complejo con ampliaciones y parches:', 18, dy + 174);
-      PB.Px.drawPixelBtn(ctx, 18, dy + 184, sbw, 36, 'Cableada PLA', lv.c2 === 'hw' ? 'coral' : 'cream', lv.c2 === 'hw', { led: lv.c2 === 'hw', fontSize: 9.5 });
-      this.hit('lab:c2:hw', 18, dy + 184, sbw, 36);
-      PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 184, sbw, 36, 'Microprog. ROM', lv.c2 === 'mp' ? 'mint' : 'cream', lv.c2 === 'mp', { led: lv.c2 === 'mp', fontSize: 9.5 });
-      this.hit('lab:c2:mp', 24 + sbw, dy + 184, sbw, 36);
+      const q2Y = q1Y + qPitch;
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace';
+      ctx.fillText('2) CISC complejo con ampliaciones y parches:', 18, q2Y);
+      PB.Px.drawPixelBtn(ctx, 18, q2Y + 5, sbw, bH, 'Cableada PLA', lv.c2 === 'hw' ? 'coral' : 'cream', lv.c2 === 'hw', { led: lv.c2 === 'hw', fontSize: 9 });
+      this.hit('lab:c2:hw', 18, q2Y + 5, sbw, bH);
+      PB.Px.drawPixelBtn(ctx, 24 + sbw, q2Y + 5, sbw, bH, 'Microprog. ROM', lv.c2 === 'mp' ? 'mint' : 'cream', lv.c2 === 'mp', { led: lv.c2 === 'mp', fontSize: 9 });
+      this.hit('lab:c2:mp', 24 + sbw, q2Y + 5, sbw, bH);
 
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-      ctx.fillText('3) Pasos del diseño cableado ODE (Teoría p.29):', 18, dy + 234);
-      PB.Px.drawPixelBtn(ctx, 18, dy + 244, sbw, 36, 'FSM→Tabla→Min→PLA', lv.ode === 'fsm_pla' ? 'mint' : 'cream', lv.ode === 'fsm_pla', { led: lv.ode === 'fsm_pla', fontSize: 8.5 });
-      this.hit('lab:ode:fsm_pla', 18, dy + 244, sbw, 36);
-      PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 244, sbw, 36, 'ROM→Nano→Pila μPC', lv.ode === 'rom_nano' ? 'coral' : 'cream', lv.ode === 'rom_nano', { led: lv.ode === 'rom_nano', fontSize: 8.5 });
-      this.hit('lab:ode:rom_nano', 24 + sbw, dy + 244, sbw, 36);
+      const q3Y = q2Y + qPitch;
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace';
+      ctx.fillText('3) Método ODE (síntesis de UC CABLEADA, p.29):', 18, q3Y);
+      PB.Px.drawPixelBtn(ctx, 18, q3Y + 5, sbw, bH, 'FSM→Tabla→Min→PLA', lv.ode === 'fsm_pla' ? 'mint' : 'cream', lv.ode === 'fsm_pla', { led: lv.ode === 'fsm_pla', fontSize: 8.3 });
+      this.hit('lab:ode:fsm_pla', 18, q3Y + 5, sbw, bH);
+      PB.Px.drawPixelBtn(ctx, 24 + sbw, q3Y + 5, sbw, bH, 'ROM→Nano→Pila μPC', lv.ode === 'rom_nano' ? 'coral' : 'cream', lv.ode === 'rom_nano', { led: lv.ode === 'rom_nano', fontSize: 8.3 });
+      this.hit('lab:ode:rom_nano', 24 + sbw, q3Y + 5, sbw, bH);
 
-      PB.Px.drawPixelBtn(ctx, 18, h - 58, w - 36, 42, '✓ VALIDAR UNIDADES DE CONTROL', 'mint', false, { fontSize: 10.5 });
-      this.hit('btn:validate', 18, h - 58, w - 36, 42);
+      const valY = h - 50;
+      PB.Px.drawPixelBtn(ctx, 18, valY, w - 36, 38, '✓ VALIDAR UNIDADES DE CONTROL', 'mint', false, { fontSize: 10.5 });
+      this.hit('btn:validate', 18, valY, w - 36, 38);
     }
 
-    // ===== LAB 4.2: Campos ROM (15+Ø vs 16+Ø, 14 en 2 grupos, Solapamiento 5+5) =====
+    // ===== LAB 4.2: Campos ROM (Explorador Visual + 3 Retos) =====
     drawLabPack(ctx, w, h, app) {
       const lv = app.lab;
       const ph = lv.phase || 0;
@@ -1464,7 +1639,12 @@
       const bA = lv.bitsA !== undefined ? lv.bitsA : 4;
       const g1 = lv.g1 !== undefined ? lv.g1 : 2;
       const g2 = lv.g2 !== undefined ? lv.g2 : 2;
-      this.drawGoalBanner(ctx, w, app, '3 RETOS');
+      this.drawGoalBanner(ctx, w, app, lv.exploreMode ? 'EXPLORAR' : '3 RETOS');
+      if (lv.exploreMode && PB.LabExplorers) {
+        PB.LabExplorers.draw(ctx, w, h, app, this);
+        return;
+      }
+      if (PB.LabExplorers) PB.LabExplorers.drawModeBar(ctx, w, app, this);
 
       const tw = Math.floor((w - 40) / 3);
       [
@@ -1473,99 +1653,96 @@
         ['2', 'C · Solapar', !!lv.overlap && lv.horiz === 'low_code'],
       ].forEach(([v, lbl, done], i) => {
         const x = 14 + i * (tw + 6);
-        PB.Px.drawPixelBtn(ctx, x, 56, tw, 30, lbl, ph === Number(v) ? 'coral' : done ? 'mint' : 'cream', ph === Number(v), { fontSize: 9 });
-        this.hit(`lab:phase:${v}`, x, 56, tw, 30);
+        PB.Px.drawPixelBtn(ctx, x, 85, tw, 26, lbl, ph === Number(v) ? 'coral' : done ? 'mint' : 'cream', ph === Number(v), { fontSize: 8.6 });
+        this.hit(`lab:phase:${v}`, x, 85, tw, 26);
       });
 
-      const dy = 96;
+      const dy = 117;
       PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
 
       if (ph === 0) {
         const ok15 = b15 === 4;
         const ok16 = bA === 5;
-        this.drawChippiBox(ctx, 18, dy + 8, w - 36, 56, ok15 && ok16 ? 'cool' : 'think', 'RETO A · ¡NO MEMORICES A CIEGAS!', 'Suma siempre +1 por el estado NINGUNA (Ø): ⌈log₂(k + 1)⌉ bits.');
+        this.drawChippiBox(ctx, 18, dy + 6, w - 36, 52, ok15 && ok16 ? 'cool' : 'think', 'RETO A · ESTADO Ø ("NINGUNA ACTIVA")', 'k señales excluyentes + 1 estado reposo Ø = k+1 estados → ⌈log₂(k+1)⌉ bits.');
 
-        // Caso 1: Ex. 2022 P.13 (15 señales + Ø = 16 estados -> 4 bits!)
-        PB.Px.drawPixelPanel(ctx, 18, dy + 74, w - 36, 76, ok15 ? '#d2fae5' : '#fff8e7', 2);
-        ctx.fillStyle = '#6c46bd'; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-        ctx.fillText('EX. ENE 2022 (P.13): 15 señales + Ø = 16 estados', 26, dy + 90);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 13px ui-monospace, Menlo, monospace';
-        ctx.fillText(`${b15} bits (2^${b15}=${1 << b15}) ${ok15 ? '✓ EXACTO' : (1 << b15) < 16 ? '✕ FALTA' : '✕ SOBRA'}`, 26, dy + 120);
-        PB.Px.drawPixelBtn(ctx, w - 106, dy + 104, 36, 34, '−', 'cream', false, { fontSize: 16 });
-        this.hit('labstep:bits15:-1', w - 106, dy + 104, 36, 34);
-        PB.Px.drawPixelBtn(ctx, w - 64, dy + 104, 36, 34, '+', 'sun', false, { fontSize: 16 });
-        this.hit('labstep:bits15:1', w - 64, dy + 104, 36, 34);
+        PB.Px.drawPixelPanel(ctx, 18, dy + 64, w - 36, 70, ok15 ? '#d2fae5' : '#fff8e7', 2);
+        ctx.fillStyle = '#6c46bd'; ctx.font = '900 9.2px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+        ctx.fillText('EX. ENE 2022 (P.13): 15 señales + Ø = 16 estados', 26, dy + 80);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 12.5px ui-monospace, Menlo, monospace';
+        ctx.fillText(`${b15} bits (2^${b15}=${1 << b15}) ${ok15 ? '✓ EXACTO' : (1 << b15) < 16 ? '✕ FALTA' : '✕ SOBRA'}`, 26, dy + 109);
+        PB.Px.drawPixelBtn(ctx, w - 106, dy + 93, 36, 32, '−', 'cream', false, { fontSize: 16 });
+        this.hit('labstep:bits15:-1', w - 106, dy + 93, 36, 32);
+        PB.Px.drawPixelBtn(ctx, w - 64, dy + 93, 36, 32, '+', 'sun', false, { fontSize: 16 });
+        this.hit('labstep:bits15:1', w - 64, dy + 93, 36, 32);
 
-        // Caso 2: Ex. 2018 TT#23 (16 señales + Ø = 17 estados -> 5 bits!)
-        PB.Px.drawPixelPanel(ctx, 18, dy + 162, w - 36, 118, ok16 ? '#d2fae5' : '#fff8e7', 2);
-        ctx.fillStyle = '#c94444'; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
-        ctx.fillText('EX. ENE 2018 (TT#23): 16 señales + Ø = 17 estados', 26, dy + 178);
-        // 17 mini-casillas (0..15 + Ø)
+        PB.Px.drawPixelPanel(ctx, 18, dy + 142, w - 36, 112, ok16 ? '#d2fae5' : '#fff8e7', 2);
+        ctx.fillStyle = '#c94444'; ctx.font = '900 9.2px ui-monospace, Menlo, monospace'; ctx.textAlign = 'left';
+        ctx.fillText('EX. ENE 2018 (TT#23): 16 señales + Ø = 17 estados', 26, dy + 158);
         for (let s = 0; s < 17; s++) {
           const lx = 26 + s * 18;
           const fits = s < (1 << bA);
-          ctx.fillStyle = PB.Px.INK; ctx.fillRect(lx, dy + 190, 16, 18);
+          ctx.fillStyle = PB.Px.INK; ctx.fillRect(lx, dy + 168, 16, 17);
           ctx.fillStyle = fits ? (s === 16 ? '#52d198' : '#ffbe0b') : '#ff4757';
-          ctx.fillRect(lx + 1, dy + 191, 14, 16);
-          ctx.fillStyle = PB.Px.INK; ctx.font = '900 7.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-          ctx.fillText(s === 16 ? 'Ø' : String(s), lx + 8, dy + 200);
+          ctx.fillRect(lx + 1, dy + 169, 14, 15);
+          ctx.fillStyle = PB.Px.INK; ctx.font = '900 7.2px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
+          ctx.fillText(s === 16 ? 'Ø' : String(s), lx + 8, dy + 179);
         }
-        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 13px ui-monospace, Menlo, monospace';
-        ctx.fillText(`${bA} bits (2^${bA}=${1 << bA}) ${ok16 ? '✓ CABE Ø' : (1 << bA) < 17 ? '✕ NO CABE Ø' : '✕ SOBRA'}`, 26, dy + 250);
-        PB.Px.drawPixelBtn(ctx, w - 106, dy + 234, 36, 34, '−', 'cream', false, { fontSize: 16 });
-        this.hit('labstep:bitsA:-1', w - 106, dy + 234, 36, 34);
-        PB.Px.drawPixelBtn(ctx, w - 64, dy + 234, 36, 34, '+', 'sun', false, { fontSize: 16 });
-        this.hit('labstep:bitsA:1', w - 64, dy + 234, 36, 34);
+        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 12.5px ui-monospace, Menlo, monospace';
+        ctx.fillText(`${bA} bits (2^${bA}=${1 << bA}) ${ok16 ? '✓ CABE Ø' : (1 << bA) < 17 ? '✕ NO CABE Ø' : '✕ SOBRA'}`, 26, dy + 225);
+        PB.Px.drawPixelBtn(ctx, w - 106, dy + 210, 36, 32, '−', 'cream', false, { fontSize: 16 });
+        this.hit('labstep:bitsA:-1', w - 106, dy + 210, 36, 32);
+        PB.Px.drawPixelBtn(ctx, w - 64, dy + 210, 36, 32, '+', 'sun', false, { fontSize: 16 });
+        this.hit('labstep:bitsA:1', w - 64, dy + 210, 36, 32);
       } else if (ph === 1) {
         const ok = g1 === 3 && g2 === 3;
-        this.drawChippiBox(ctx, 18, dy + 8, w - 36, 56, ok ? 'cool' : 'think', 'RETO B · EX. ENE 2023 TT#8', '14 señales: máx. 1 de [1–7] y 1 de [8–14] a la vez.');
-        [['g1', 'Subcampo [1–7] + Ø (8 est.)', g1, dy + 78], ['g2', 'Subcampo [8–14] + Ø (8 est.)', g2, dy + 144]].forEach(([k, lbl, val, y]) => {
-          PB.Px.drawPixelPanel(ctx, 18, y, w - 36, 54, val === 3 ? '#d2fae5' : '#fff8e7', 2);
-          ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 10px ui-monospace, Menlo, monospace';
+        this.drawChippiBox(ctx, 18, dy + 6, w - 36, 52, ok ? 'cool' : 'think', 'RETO B · EX. ENE 2023 TT#8', '14 señales: máx. 1 de [1–7] y 1 de [8–14] a la vez.');
+        [['g1', 'Subcampo [1–7] + Ø (8 est.)', g1, dy + 68], ['g2', 'Subcampo [8–14] + Ø (8 est.)', g2, dy + 130]].forEach(([k, lbl, val, y]) => {
+          PB.Px.drawPixelPanel(ctx, 18, y, w - 36, 52, val === 3 ? '#d2fae5' : '#fff8e7', 2);
+          ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 9.6px ui-monospace, Menlo, monospace';
           ctx.fillText(`${lbl}`, 26, y + 18);
-          ctx.font = '900 12.5px ui-monospace, Menlo, monospace';
+          ctx.font = '900 12px ui-monospace, Menlo, monospace';
           ctx.fillText(`${val} bits (2^${val}=${1 << val})`, 26, y + 38);
-          PB.Px.drawPixelBtn(ctx, w - 106, y + 10, 36, 34, '−', 'cream', false, { fontSize: 16 });
-          this.hit(`labstep:${k}:-1`, w - 106, y + 10, 36, 34);
-          PB.Px.drawPixelBtn(ctx, w - 64, y + 10, 36, 34, '+', 'sun', false, { fontSize: 16 });
-          this.hit(`labstep:${k}:1`, w - 64, y + 10, 36, 34);
+          PB.Px.drawPixelBtn(ctx, w - 106, y + 9, 36, 32, '−', 'cream', false, { fontSize: 16 });
+          this.hit(`labstep:${k}:-1`, w - 106, y + 9, 36, 32);
+          PB.Px.drawPixelBtn(ctx, w - 64, y + 9, 36, 32, '+', 'sun', false, { fontSize: 16 });
+          this.hit(`labstep:${k}:1`, w - 64, y + 9, 36, 32);
         });
-        PB.Px.drawPixelPanel(ctx, 18, dy + 214, w - 36, 46, ok ? '#52d198' : '#fff8e7', 2);
-        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'center'; ctx.font = '900 11.5px ui-monospace, Menlo, monospace';
-        ctx.fillText(ok ? '✓ 3 + 3 = 6 bits (¡0 códigos sin uso!)' : `Total actual = ${g1} + ${g2} = ${g1 + g2} bits`, w / 2, dy + 237);
+        PB.Px.drawPixelPanel(ctx, 18, dy + 194, w - 36, 44, ok ? '#52d198' : '#fff8e7', 2);
+        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'center'; ctx.font = '900 11px ui-monospace, Menlo, monospace';
+        ctx.fillText(ok ? '✓ 3 + 3 = 6 bits (¡0 códigos sin uso!)' : `Total actual = ${g1} + ${g2} = ${g1 + g2} bits`, w / 2, dy + 220);
       } else {
         const ov = !!lv.overlap;
-        this.drawChippiBox(ctx, 18, dy + 8, w - 36, 56, ov && lv.horiz === 'low_code' ? 'cool' : 'happy', 'RETO C · EX. 2023 TT#9 Y EX. 2024', 'Solapa 2 campos de 5 señales excluyentes entre sí con un DEMUX.');
+        this.drawChippiBox(ctx, 18, dy + 6, w - 36, 52, ov && lv.horiz === 'low_code' ? 'cool' : 'happy', 'RETO C · EX. 2023 TT#9 Y EX. 2024', 'Solapa 2 campos de 5 señales excluyentes entre sí con un DEMUX.');
 
-        PB.Px.drawPixelPanel(ctx, 18, dy + 74, w - 36, 62, ov ? '#d2fae5' : '#fff8e7', 2);
-        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'center'; ctx.font = '900 10.5px ui-monospace, Menlo, monospace';
-        ctx.fillText(ov ? '[SEL 1b] + [CAMPO SOLAPADO 5b] = 6 bits' : '[CAMPO 1: 5b] + [CAMPO 2: 5b] = 10 bits', w / 2, dy + 96);
+        PB.Px.drawPixelPanel(ctx, 18, dy + 64, w - 36, 58, ov ? '#d2fae5' : '#fff8e7', 2);
+        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'center'; ctx.font = '900 10px ui-monospace, Menlo, monospace';
+        ctx.fillText(ov ? '[SEL 1b] + [CAMPO SOLAPADO 5b] = 6 bits' : '[CAMPO 1: 5b] + [CAMPO 2: 5b] = 10 bits', w / 2, dy + 85);
         ctx.fillStyle = ov ? '#166544' : '#c94444';
-        ctx.font = 'bold 9.5px ui-monospace, Menlo, monospace';
-        ctx.fillText(ov ? '✓ DEMUX activo: ¡Ahorras 10 − 6 = 4 bits!' : 'Sin solapar: gastas 10 bits para 10 señales', w / 2, dy + 118);
+        ctx.font = 'bold 9.2px ui-monospace, Menlo, monospace';
+        ctx.fillText(ov ? '✓ DEMUX activo: ¡Ahorras 10 − 6 = 4 bits!' : 'Sin solapar: gastas 10 bits para 10 señales', w / 2, dy + 106);
 
-        PB.Px.drawPixelBtn(ctx, 18, dy + 146, w - 36, 36, ov ? '✓ SOLAPAMIENTO CON DEMUX ACTIVO' : '⚡ ACTIVAR SOLAPAMIENTO (5b + 1b SEL)', ov ? 'mint' : 'sun', ov, { fontSize: 9.5 });
-        this.hit('labflip:overlap', 18, dy + 146, w - 36, 36);
+        PB.Px.drawPixelBtn(ctx, 18, dy + 130, w - 36, 34, ov ? '✓ SOLAPAMIENTO CON DEMUX ACTIVO' : '⚡ ACTIVAR SOLAPAMIENTO (5b + 1b SEL)', ov ? 'mint' : 'sun', ov, { fontSize: 9.2 });
+        this.hit('labflip:overlap', 18, dy + 130, w - 36, 34);
 
         const sbw = Math.floor((w - 42) / 2);
-        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 9.5px ui-monospace, Menlo, monospace';
-        ctx.fillText('¿Qué caracteriza a microprog. HORIZONTAL?', 18, dy + 200);
-        PB.Px.drawPixelBtn(ctx, 18, dy + 210, sbw, 38, 'Poca codificación', lv.horiz === 'low_code' ? 'mint' : 'cream', lv.horiz === 'low_code', { led: lv.horiz === 'low_code', fontSize: 9 });
-        this.hit('lab:horiz:low_code', 18, dy + 210, sbw, 38);
-        PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 210, sbw, 38, 'μinst más cortas', lv.horiz === 'short' ? 'coral' : 'cream', lv.horiz === 'short', { led: lv.horiz === 'short', fontSize: 9 });
-        this.hit('lab:horiz:short', 24 + sbw, dy + 210, sbw, 38);
+        ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 9.2px ui-monospace, Menlo, monospace';
+        ctx.fillText('¿Qué caracteriza a microprog. HORIZONTAL?', 18, dy + 180);
+        PB.Px.drawPixelBtn(ctx, 18, dy + 188, sbw, 36, 'Poca codificación', lv.horiz === 'low_code' ? 'mint' : 'cream', lv.horiz === 'low_code', { led: lv.horiz === 'low_code', fontSize: 9 });
+        this.hit('lab:horiz:low_code', 18, dy + 188, sbw, 36);
+        PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 188, sbw, 36, 'μinst más cortas', lv.horiz === 'short' ? 'coral' : 'cream', lv.horiz === 'short', { led: lv.horiz === 'short', fontSize: 9 });
+        this.hit('lab:horiz:short', 24 + sbw, dy + 188, sbw, 36);
 
-        // Aviso anti-trampa Enero 2024 TT#10
-        PB.Px.drawPixelPanel(ctx, 18, dy + 258, w - 36, 28, '#fff0b3', 1);
-        ctx.fillStyle = '#8f582c'; ctx.textAlign = 'center'; ctx.font = '900 8.5px ui-monospace, Menlo, monospace';
-        ctx.fillText('⚠️ TRAMPA EX. 2024: "Virtualización de campos" NO EXISTE', w / 2, dy + 272);
+        PB.Px.drawPixelPanel(ctx, 18, dy + 234, w - 36, 26, '#fff0b3', 1);
+        ctx.fillStyle = '#8f582c'; ctx.textAlign = 'center'; ctx.font = '900 8.3px ui-monospace, Menlo, monospace';
+        ctx.fillText('⚠️ TRAMPA EX. 2024: "Virtualización de campos" NO EXISTE', w / 2, dy + 250);
       }
 
-      PB.Px.drawPixelBtn(ctx, 18, h - 58, w - 36, 42, '✓ VALIDAR LOS 3 RETOS DE BITS', 'mint', false, { fontSize: 10.5 });
-      this.hit('btn:validate', 18, h - 58, w - 36, 42);
+      const valY = h - 50;
+      PB.Px.drawPixelBtn(ctx, 18, valY, w - 36, 38, '✓ VALIDAR LOS 3 RETOS DE BITS', 'mint', false, { fontSize: 10.5 });
+      this.hit('btn:validate', 18, valY, w - 36, 38);
     }
 
-    // ===== LAB 5.1: Prensa de Nanoprogramación (M68k + Ex. 2024) =====
+    // ===== LAB 5.1: Prensa de Nanoprogramación (Explorador Visual + 2 Casos) =====
     drawLabNano(ctx, w, h, app) {
       const lv = app.lab;
       const cIdx = lv.caseIdx || 0;
@@ -1579,86 +1756,98 @@
       const save = orig - (um + nm);
       const valid = (1 << ptr) >= cfg.U;
 
-      this.drawGoalBanner(ctx, w, app, 'NANO 2N');
+      this.drawGoalBanner(ctx, w, app, lv.exploreMode ? 'EXPLORAR' : 'NANO 2N');
+      if (lv.exploreMode && PB.LabExplorers) {
+        PB.LabExplorers.draw(ctx, w, h, app, this);
+        return;
+      }
+      if (PB.LabExplorers) PB.LabExplorers.drawModeBar(ctx, w, app, this);
 
+      const compact = h < 620;
       const tw = Math.floor((w - 34) / 2);
-      PB.Px.drawPixelBtn(ctx, 14, 56, tw, 30, '1 · Motorola 68k', cIdx === 0 ? 'coral' : lv.ptr0 === 9 ? 'mint' : 'cream', cIdx === 0, { fontSize: 9.5 });
-      this.hit('lab:caseIdx:0', 14, 56, tw, 30);
-      PB.Px.drawPixelBtn(ctx, 20 + tw, 56, tw, 30, '2 · Examen 2024', cIdx === 1 ? 'coral' : lv.ptr1 === 9 ? 'mint' : 'cream', cIdx === 1, { fontSize: 9.5 });
-      this.hit('lab:caseIdx:1', 20 + tw, 56, tw, 30);
+      PB.Px.drawPixelBtn(ctx, 14, 85, tw, 26, '1 · Motorola 68k', cIdx === 0 ? 'coral' : lv.ptr0 === 9 ? 'mint' : 'cream', cIdx === 0, { fontSize: 9 });
+      this.hit('lab:caseIdx:0', 14, 85, tw, 26);
+      PB.Px.drawPixelBtn(ctx, 20 + tw, 85, tw, 26, '2 · Examen 2024', cIdx === 1 ? 'coral' : lv.ptr1 === 9 ? 'mint' : 'cream', cIdx === 1, { fontSize: 9 });
+      this.hit('lab:caseIdx:1', 20 + tw, 85, tw, 26);
 
-      // Máquina pixel art animada μM -> nM
-      PB.Px.drawPixelPanel(ctx, 18, 96, 110, 110, '#cce9ff', 3);
-      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(`μM ${cfg.N}×${ptr}b`, 73, 110);
+      const mY = 116;
+      const mH = compact ? 84 : 96;
+      PB.Px.drawPixelPanel(ctx, 18, mY, 110, mH, '#cce9ff', 3);
+      ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(`μM ${cfg.N}×${ptr}b`, 73, mY + 12);
       const cols = ['#ff6b6b', '#ffbe0b', '#52d198', '#9b72f2', '#ff6b6b', '#52d198'];
-      const activeRow = Math.floor(this.time * 2.5) % 6;
-      cols.forEach((c, i) => {
+      const nRows = compact ? 5 : 6;
+      const activeRow = Math.floor(this.time * 2.5) % nRows;
+      cols.slice(0, nRows).forEach((c, i) => {
         ctx.fillStyle = i === activeRow ? '#2b2238' : c;
-        ctx.fillRect(28, 121 + i * 13, 90, 9);
+        ctx.fillRect(28, mY + 22 + i * 11, 90, 8);
         if (i === activeRow) {
           ctx.fillStyle = '#fff176';
-          ctx.fillRect(30, 123 + i * 13, 86, 5);
+          ctx.fillRect(30, mY + 24 + i * 11, 86, 4);
         }
       });
 
-      PB.Px.drawPixelPanel(ctx, w - 152, 106, 134, 88, '#fff0b3', 3);
+      PB.Px.drawPixelPanel(ctx, w - 152, mY + 6, 134, mH - 12, '#fff0b3', 3);
       ctx.fillStyle = PB.Px.INK;
-      ctx.fillText(`nM ${cfg.U}×${cfg.W}b`, w - 85, 121);
+      ctx.fillText(`nM ${cfg.U}×${cfg.W}b`, w - 85, mY + 18);
       const uniqMap = [0, 1, 2, 3, 0, 2];
       const targetUniq = uniqMap[activeRow];
       cols.slice(0, 4).forEach((c, i) => {
         ctx.fillStyle = c;
-        ctx.fillRect(w - 140, 132 + i * 13, 110, 9);
+        ctx.fillRect(w - 140, mY + 28 + i * 11, 110, 8);
         if (valid && i === targetUniq) {
-          ctx.strokeStyle = PB.Px.INK;
-          ctx.lineWidth = 2;
-          ctx.strokeRect(w - 141, 131 + i * 13, 112, 11);
+          ctx.strokeStyle = PB.Px.INK; ctx.lineWidth = 2;
+          ctx.strokeRect(w - 141, mY + 27 + i * 11, 112, 10);
         }
       });
 
-      // Haz láser animado de puntero μM -> nM
-      ctx.strokeStyle = valid ? '#fff176' : '#ff4757';
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = valid ? '#fff176' : '#ff4757'; ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.moveTo(128, 125 + activeRow * 13);
-      ctx.lineTo(w - 152, 136 + targetUniq * 13);
+      ctx.moveTo(128, mY + 26 + activeRow * 11);
+      ctx.lineTo(w - 152, mY + 32 + targetUniq * 11);
       ctx.stroke();
 
       // Barras comparativas
+      const barY1 = mY + mH + 8;
+      const barY2 = barY1 + 19;
       const maxBar = w - 178;
-      ctx.fillStyle = '#fff8e7'; ctx.textAlign = 'left'; ctx.font = '900 9px ui-monospace, Menlo, monospace';
-      ctx.fillText('1 NIV', 18, 224);
-      ctx.fillStyle = PB.Px.INK; ctx.fillRect(60, 216, maxBar, 15);
-      ctx.fillStyle = '#9fb2c4'; ctx.fillRect(62, 218, maxBar - 4, 11);
+      ctx.fillStyle = '#fff8e7'; ctx.textAlign = 'left'; ctx.font = '900 8.5px ui-monospace, Menlo, monospace';
+      ctx.fillText('1 NIV', 18, barY1 + 6);
+      ctx.fillStyle = PB.Px.INK; ctx.fillRect(60, barY1, maxBar, 13);
+      ctx.fillStyle = '#9fb2c4'; ctx.fillRect(62, barY1 + 2, maxBar - 4, 9);
       ctx.fillStyle = '#fff8e7'; ctx.textAlign = 'right';
-      ctx.fillText(orig.toLocaleString('es-ES') + ' b', w - 18, 224);
+      ctx.fillText(orig.toLocaleString('es-ES') + ' b', w - 18, barY1 + 6);
 
       ctx.textAlign = 'left';
-      ctx.fillText('2 NIV', 18, 246);
-      ctx.fillStyle = PB.Px.INK; ctx.fillRect(60, 238, maxBar, 15);
-      ctx.fillStyle = '#55aef7'; ctx.fillRect(62, 240, Math.max(4, (maxBar - 4) * (um / orig)), 11);
+      ctx.fillText('2 NIV', 18, barY2 + 6);
+      ctx.fillStyle = PB.Px.INK; ctx.fillRect(60, barY2, maxBar, 13);
+      ctx.fillStyle = '#55aef7'; ctx.fillRect(62, barY2 + 2, Math.max(4, (maxBar - 4) * (um / orig)), 9);
       ctx.fillStyle = valid ? '#ffbe0b' : '#ff4757';
-      ctx.fillRect(62 + (maxBar - 4) * (um / orig), 240, Math.min(maxBar - 4, (maxBar - 4) * (nm / orig)), 11);
+      ctx.fillRect(62 + (maxBar - 4) * (um / orig), barY2 + 2, Math.min(maxBar - 4, (maxBar - 4) * (nm / orig)), 9);
       ctx.fillStyle = valid ? '#9ef0cb' : '#ff9e9e'; ctx.textAlign = 'right';
-      ctx.fillText(valid ? (um + nm).toLocaleString('es-ES') + ' b' : 'OVERFLOW', w - 18, 246);
+      ctx.fillText(valid ? (um + nm).toLocaleString('es-ES') + ' b' : 'OVERFLOW', w - 18, barY2 + 6);
 
-      const dy = 266;
+      const dy = barY2 + 20;
       PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-      this.drawChippiBox(ctx, 18, dy + 6, w - 36, 54, valid && ptr === 9 ? 'cool' : valid ? 'happy' : 'shock', cfg.title.toUpperCase(), valid ? `¡Ahorras ${save.toLocaleString('es-ES')} b! En papel explica 2^8=256 < ${cfg.U} ≤ 512.` : `2^${ptr}=${1 << ptr} NO alcanza las ${cfg.U} únicas.`);
+      const chH = compact ? 46 : 52;
+      this.drawChippiBox(ctx, 18, dy + 4, w - 36, chH, valid && ptr === 9 ? 'cool' : valid ? 'happy' : 'shock', `${cfg.title.toUpperCase()} (N=${cfg.N}, U=${cfg.U})`, valid ? `¡Ahorras ${save.toLocaleString('es-ES')} b! Puntero p=⌈log₂(${cfg.U})⌉: 2^8=256 < ${cfg.U} ≤ 512.` : `2^${ptr}=${1 << ptr} NO alcanza las U=${cfg.U} palabras únicas de nM.`);
 
-      PB.Px.drawPixelPanel(ctx, 18, dy + 66, w - 36, 48, '#fff8e7', 2);
-      ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 12.5px ui-monospace, Menlo, monospace';
-      ctx.fillText(`Puntero p: ${ptr} b (2^${ptr}=${1 << ptr})`, 26, dy + 90);
-      PB.Px.drawPixelBtn(ctx, w - 106, dy + 73, 36, 34, '−', 'cream', false, { fontSize: 16 });
-      this.hit(`labstep:${cfg.pKey}:-1`, w - 106, dy + 73, 36, 34);
-      PB.Px.drawPixelBtn(ctx, w - 64, dy + 73, 36, 34, '+', 'sun', false, { fontSize: 16 });
-      this.hit(`labstep:${cfg.pKey}:1`, w - 64, dy + 73, 36, 34);
+      const stpY = dy + chH + 8;
+      const stpH = compact ? 40 : 44;
+      PB.Px.drawPixelPanel(ctx, 18, stpY, w - 36, stpH, '#fff8e7', 2);
+      ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.font = '900 11.5px ui-monospace, Menlo, monospace';
+      ctx.fillText(`Puntero p: ${ptr} b (2^${ptr}=${1 << ptr})`, 26, stpY + stpH / 2);
+      PB.Px.drawPixelBtn(ctx, w - 106, stpY + 5, 36, stpH - 10, '−', 'cream', false, { fontSize: 16 });
+      this.hit(`labstep:${cfg.pKey}:-1`, w - 106, stpY + 5, 36, stpH - 10);
+      PB.Px.drawPixelBtn(ctx, w - 64, stpY + 5, 36, stpH - 10, '+', 'sun', false, { fontSize: 16 });
+      this.hit(`labstep:${cfg.pKey}:1`, w - 64, stpY + 5, 36, stpH - 10);
 
-      PB.Px.drawPixelBtn(ctx, 18, dy + 122, w - 36, 34, lv.seqOk ? '✓ μPC IMPLÍCITO (sin saltos en nM)' : 'ACTIVAR μPC IMPLÍCITO (sin saltos en nM)', lv.seqOk ? 'mint' : 'sky', !!lv.seqOk, { fontSize: 9.2 });
-      this.hit('labflip:seqOk', 18, dy + 122, w - 36, 34);
+      const seqY = stpY + stpH + 6;
+      const seqH = compact ? 30 : 34;
+      PB.Px.drawPixelBtn(ctx, 18, seqY, w - 36, seqH, lv.seqOk ? '✓ μPC IMPLÍCITO (sin saltos en nM)' : 'ACTIVAR μPC IMPLÍCITO (sin saltos en nM)', lv.seqOk ? 'mint' : 'sky', !!lv.seqOk, { fontSize: 9 });
+      this.hit('labflip:seqOk', 18, seqY, w - 36, seqH);
 
-      const statY = dy + 164;
+      const statY = seqY + seqH + 6;
       const statW = Math.floor((w - 48) / 3);
       const stats = [
         ['μM (N×p)', um.toLocaleString('es-ES') + ' b', '#cce9ff'],
@@ -1667,97 +1856,120 @@
       ];
       stats.forEach(([lbl, val, bg], i) => {
         const sx = 18 + i * (statW + 6);
-        PB.Px.drawPixelPanel(ctx, sx, statY, statW, 50, bg, 2);
-        ctx.fillStyle = '#5b4f66'; ctx.font = '900 8.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-        ctx.fillText(lbl, sx + statW / 2, statY + 15);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 10.5px ui-monospace, Menlo, monospace';
-        ctx.fillText(val, sx + statW / 2, statY + 34);
+        PB.Px.drawPixelPanel(ctx, sx, statY, statW, 44, bg, 2);
+        ctx.fillStyle = '#5b4f66'; ctx.font = '900 8px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
+        ctx.fillText(lbl, sx + statW / 2, statY + 13);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 10px ui-monospace, Menlo, monospace';
+        ctx.fillText(val, sx + statW / 2, statY + 30);
       });
 
-      PB.Px.drawPixelPanel(ctx, 18, statY + 58, w - 36, 44, '#fff8e7', 2);
-      ctx.fillStyle = '#6c46bd'; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-      ctx.fillText('✍️ EN PAPEL:  μM + nM = N·⌈log₂(U)⌉ + U·W', w / 2, statY + 72);
-      ctx.fillStyle = PB.Px.INK; ctx.font = 'bold 9px ui-monospace, Menlo, monospace';
-      ctx.fillText(`${cfg.N}×${ptr} + ${cfg.U}×${cfg.W} = ${(um + nm).toLocaleString('es-ES')} b  (Ex.22: 14×8,U=5 → −30b)`, w / 2, statY + 89);
+      const valY = h - 50;
+      const paperY = statY + 50;
+      if (valY - 6 - paperY >= 38) {
+        PB.Px.drawPixelPanel(ctx, 18, paperY, w - 36, Math.min(42, valY - 6 - paperY), '#fff8e7', 2);
+        ctx.fillStyle = '#6c46bd'; ctx.font = '900 8.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
+        ctx.fillText('✍️ EN PAPEL: μM + nM = N·⌈log₂(U)⌉ + U·W', w / 2, paperY + 13);
+        ctx.fillStyle = PB.Px.INK; ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
+        ctx.fillText(`${cfg.N}×${ptr} + ${cfg.U}×${cfg.W} = ${(um + nm).toLocaleString('es-ES')} b`, w / 2, paperY + 29);
+      }
 
-      PB.Px.drawPixelBtn(ctx, 18, h - 58, w - 36, 42, '✓ VALIDAR AMBOS CASOS NANO', 'mint', false, { fontSize: 10.5 });
-      this.hit('btn:validate', 18, h - 58, w - 36, 42);
+      PB.Px.drawPixelBtn(ctx, 18, valY, w - 36, 38, '✓ VALIDAR AMBOS CASOS NANO', 'mint', false, { fontSize: 10.5 });
+      this.hit('btn:validate', 18, valY, w - 36, 38);
     }
 
-    // ===== LAB 5.2: Control Residual y Pila μPC =====
+    // ===== LAB 5.2: Control Residual y Pila μPC (Explorador Visual + Test) =====
     drawLabResidual(ctx, w, h, app) {
       const lv = app.lab;
       const ext = !!lv.extracted;
       const wir = !!lv.wired;
-      this.drawGoalBanner(ctx, w, app, 'EX. 2024a');
+      this.drawGoalBanner(ctx, w, app, lv.exploreMode ? 'EXPLORAR' : 'EX. 2024a');
+      if (lv.exploreMode && PB.LabExplorers) {
+        PB.LabExplorers.draw(ctx, w, h, app, this);
+        return;
+      }
+      if (PB.LabExplorers) PB.LabExplorers.drawModeBar(ctx, w, app, this);
+
+      const compact = h < 615;
+      const topY = 86;
+      const topH = compact ? 114 : 126;
 
       if (this.residualAnim < 0.5) {
         const bw = (w - 48) / 10;
+        const rStep = compact ? 11 : 12;
         for (let c = 0; c < 10; c++) {
           const x = 20 + c * (bw + 1);
           const wave = Math.round(Math.sin(this.time * 4 + c * 0.5) * 2);
           for (let r = 0; r < 9; r++) {
             ctx.fillStyle = r === 4 ? '#ff6b6b' : '#fff8e7';
-            ctx.fillRect(x, 66 + wave + r * 14, bw - 3, 10);
-            ctx.strokeStyle = PB.Px.INK; ctx.lineWidth = 1; ctx.strokeRect(x, 66 + wave + r * 14, bw - 3, 10);
+            ctx.fillRect(x, topY + wave + r * rStep, bw - 3, 8);
+            ctx.strokeStyle = PB.Px.INK; ctx.lineWidth = 1; ctx.strokeRect(x, topY + wave + r * rStep, bw - 3, 8);
           }
         }
-        ctx.fillStyle = '#fff8e7'; ctx.font = '900 9.5px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-        ctx.fillText('50 × 9 = 450 μinst (solo cambia fila 5: op ALU)', w / 2, 206);
+        ctx.fillStyle = '#fff8e7'; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
+        ctx.fillText('50 × 9 = 450 μinst (solo cambia fila 5: op ALU)', w / 2, topY + topH - 4);
       } else {
-        PB.Px.drawPixelPanel(ctx, 16, 66, 142, 134, '#d2fae5', 3);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
-        ctx.fillText('1 μSUBRUTINA (9)', 87, 81);
+        PB.Px.drawPixelPanel(ctx, 16, topY, 142, topH, '#d2fae5', 3);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 8.6px ui-monospace, Menlo, monospace'; ctx.textAlign = 'center';
+        ctx.fillText('1 μSUBRUTINA (9)', 87, topY + 13);
         for (let r = 0; r < 9; r++) {
           ctx.fillStyle = r === 4 ? (wir ? '#ffbe0b' : '#ff6b6b') : '#52d198';
-          ctx.fillRect(30, 90 + r * 9, 114, 6);
+          ctx.fillRect(30, topY + 22 + r * 8, 114, 5);
         }
-        ctx.fillStyle = '#166544'; ctx.font = 'bold 8px ui-monospace, Menlo, monospace';
-        ctx.fillText('+ Pila retorno en μPC', 87, 184);
+        ctx.fillStyle = '#166544'; ctx.font = 'bold 7.6px ui-monospace, Menlo, monospace';
+        ctx.fillText('+ Pila retorno en μPC', 87, topY + topH - 12);
 
-        PB.Px.drawPixelPanel(ctx, w - 166, 66, 150, 58, wir ? '#fff0b3' : '#ffd6dc', 3);
-        ctx.fillStyle = PB.Px.INK; ctx.font = '900 9px ui-monospace, Menlo, monospace';
-        ctx.fillText('REG. CTRL. RESIDUAL', w - 91, 84);
-        ctx.fillText(wir ? 'OP_ALU → MUX línea 5' : 'SIN CONECTAR', w - 91, 104);
+        PB.Px.drawPixelPanel(ctx, w - 166, topY, 150, 50, wir ? '#fff0b3' : '#ffd6dc', 3);
+        ctx.fillStyle = PB.Px.INK; ctx.font = '900 8.5px ui-monospace, Menlo, monospace';
+        ctx.fillText('REG. CTRL. RESIDUAL', w - 91, topY + 16);
+        ctx.fillText(wir ? 'OP_ALU → MUX línea 5' : 'SIN CONECTAR', w - 91, topY + 34);
 
-        PB.Px.drawPixelPanel(ctx, w - 166, 134, 150, 66, '#cce9ff', 3);
+        PB.Px.drawPixelPanel(ctx, w - 166, topY + 56, 150, topH - 56, '#cce9ff', 3);
         ctx.fillStyle = PB.Px.INK;
-        ctx.fillText('50 LLAMADAS (50)', w - 91, 154);
-        ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
-        ctx.fillText('Ajustan Reg + Call', w - 91, 174);
-        ctx.fillText('Total: 9 + 50 = 59', w - 91, 189);
+        ctx.fillText('50 LLAMADAS (50)', w - 91, topY + 72);
+        ctx.font = 'bold 8px ui-monospace, Menlo, monospace';
+        ctx.fillText('Total: 9 + 50 = 59', w - 91, topY + 92);
 
         ctx.strokeStyle = wir ? '#fff176' : '#ff4757'; ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.moveTo(w - 166, 95); ctx.lineTo(158, 129); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(w - 166, topY + 25); ctx.lineTo(158, topY + 54); ctx.stroke();
       }
 
-      const dy = 222;
+      const dy = topY + topH + 8;
       PB.Px.drawPixelPanel(ctx, 10, dy, w - 20, h - dy - 10, '#f3e4c3', 0);
-      this.drawChippiBox(ctx, 18, dy + 6, w - 36, 56, ext && wir && lv.count === '59' ? 'cool' : 'think', 'CONTROL RESIDUAL (EX. 2024a)', ext && wir ? 'Ahorro: 391×100 = 39.100 b → MC = 140.900 b.' : 'Guarda bits de control en el Reg. Residual para compartir la μSubrutina.');
+      const chH = compact ? 48 : 54;
+      this.drawChippiBox(ctx, 18, dy + 4, w - 36, chH, ext && wir && lv.count === '59' ? 'cool' : 'think', 'CONTROL RESIDUAL (EX. 2024a)', ext && wir ? 'Quedan 1 μSubr (9 lín) + 50 llamadas (50 lín) = 59. Ahorro: 39.100 b.' : 'Funde 50 copias en 1 μSubrutina (9 lín) + Reg. Residual (op ALU) + 50 llamadas.');
 
       const sbw = Math.floor((w - 42) / 2);
-      PB.Px.drawPixelBtn(ctx, 18, dy + 70, sbw, 38, ext ? '✓ μSUBRUTINA (9)' : '1. EXTRAER μSUB', ext ? 'mint' : 'sun', ext, { fontSize: 9 });
-      this.hit('labflip:extracted', 18, dy + 70, sbw, 38);
-      PB.Px.drawPixelBtn(ctx, 24 + sbw, dy + 70, sbw, 38, wir ? '✓ REG. RESIDUAL' : '2. CABLEAR REG.', wir ? 'mint' : 'sun', wir, { fontSize: 9 });
-      this.hit('labflip:wired', 24 + sbw, dy + 70, sbw, 38);
+      const actY = dy + chH + 8;
+      const actH = compact ? 32 : 36;
+      PB.Px.drawPixelBtn(ctx, 18, actY, sbw, actH, ext ? '✓ μSUBRUTINA (9)' : '1. EXTRAER μSUB', ext ? 'mint' : 'sun', ext, { fontSize: 8.8 });
+      this.hit('labflip:extracted', 18, actY, sbw, actH);
+      PB.Px.drawPixelBtn(ctx, 24 + sbw, actY, sbw, actH, wir ? '✓ REG. RESIDUAL' : '2. CABLEAR REG.', wir ? 'mint' : 'sun', wir, { fontSize: 8.8 });
+      this.hit('labflip:wired', 24 + sbw, actY, sbw, actH);
 
-      ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.font = '900 9.5px ui-monospace, Menlo, monospace';
-      ctx.fillText('3) De las 450 μinst originales, ¿cuántas quedan?', 18, dy + 126);
+      const q3Y = actY + actH + 16;
+      ctx.fillStyle = PB.Px.INK; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.font = '900 9px ui-monospace, Menlo, monospace';
+      ctx.fillText('3) De las 450 μinst originales, ¿cuántas quedan?', 18, q3Y);
       const cs = [['59', '59 (9 + 50)'], ['50', '50 llamadas'], ['9', '9 líneas'], ['109', '109 (59+50)']];
+      const cStep = compact ? 34 : 38;
+      const cH = compact ? 29 : 32;
       cs.forEach(([v, lbl], i) => {
         const bx = 18 + (i % 2) * (sbw + 6);
-        const by = dy + 138 + Math.floor(i / 2) * 38;
+        const by = q3Y + 6 + Math.floor(i / 2) * cStep;
         const on = lv.count === v;
-        PB.Px.drawPixelBtn(ctx, bx, by, sbw, 32, lbl, on ? (v === '59' ? 'mint' : 'coral') : 'cream', on, { led: on, fontSize: 9.5 });
-        this.hit(`lab:count:${v}`, bx, by, sbw, 32);
+        PB.Px.drawPixelBtn(ctx, bx, by, sbw, cH, lbl, on ? (v === '59' ? 'mint' : 'coral') : 'cream', on, { led: on, fontSize: 9.2 });
+        this.hit(`lab:count:${v}`, bx, by, sbw, cH);
       });
 
-      PB.Px.drawPixelPanel(ctx, 18, dy + 220, w - 36, 40, '#fff8e7', 2);
-      ctx.fillStyle = '#6c46bd'; ctx.textAlign = 'center'; ctx.font = '900 8.5px ui-monospace, Menlo, monospace';
-      ctx.fillText('✍️ EN PAPEL: 450 − 59 = 391 μinst → −39.100 b → 140.900 b', w / 2, dy + 240);
+      const valY = h - 50;
+      const paperY = q3Y + 6 + cStep * 2 + 6;
+      if (valY - 6 - paperY >= 34) {
+        PB.Px.drawPixelPanel(ctx, 18, paperY, w - 36, Math.min(36, valY - 6 - paperY), '#fff8e7', 2);
+        ctx.fillStyle = '#6c46bd'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '900 8.3px ui-monospace, Menlo, monospace';
+        ctx.fillText('✍️ EN PAPEL: 450 − 59 = 391 μinst → −39.100 b → 140.900 b', w / 2, paperY + Math.min(36, valY - 6 - paperY) / 2);
+      }
 
-      PB.Px.drawPixelBtn(ctx, 18, h - 58, w - 36, 42, '✓ VALIDAR CONTROL RESIDUAL', 'mint', false, { fontSize: 10.5 });
-      this.hit('btn:validate', 18, h - 58, w - 36, 42);
+      PB.Px.drawPixelBtn(ctx, 18, valY, w - 36, 38, '✓ VALIDAR CONTROL RESIDUAL', 'mint', false, { fontSize: 10.5 });
+      this.hit('btn:validate', 18, valY, w - 36, 38);
     }
 
     // ===== LAB 6.2: Simulacro Oficial UGR 10/10 (8 Retos Reales en Canvas) =====

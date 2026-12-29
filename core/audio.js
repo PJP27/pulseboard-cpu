@@ -114,6 +114,12 @@
     unlock: () => { ensureBgm(); },
     syncBgm: () => { if (bgmMuted()) stopBgm(); else ensureBgm(); },
     click: () => { ensureBgm(); tone(780, 0.028, 'triangle', 0.045, 0, 440); },
+    blip: (who) => {
+      if (sfxMuted()) return;
+      const salt = ((Date.now() * 13) % 90);
+      if (who === 'ada') tone(440 + salt, 0.028, 'triangle', 0.026, 0, 480 + salt * 0.5);
+      else tone(660 + salt * 1.3, 0.026, 'sine', 0.024, 0, 740 + salt * 0.7);
+    },
     inspect: () => { ensureBgm(); tone(587.33, 0.045, 'sine', 0.04, 0, 880); },
     snap: () => {
       ensureBgm();

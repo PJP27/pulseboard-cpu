@@ -14,6 +14,9 @@
       tutorialDone: false,
       tutorial12Done: false,
       tutorialsSeen: {}, // micro-spotlights vistos por misión
+      briefingsSeen: {}, // compatibilidad previa
+      lessonsSeen: {}, // lecciones animadas vistas por misión
+      prologueSeen: false,
       solderedMissions: {}, // animación de soldadura vista por misión
       completed: [],
       starsByMission: {},
@@ -40,6 +43,9 @@
         if (!data.savedPrograms || typeof data.savedPrograms !== 'object') data.savedPrograms = {};
         if (!data.labState || typeof data.labState !== 'object') data.labState = {};
         if (!data.tutorialsSeen || typeof data.tutorialsSeen !== 'object') data.tutorialsSeen = {};
+        if (!data.briefingsSeen || typeof data.briefingsSeen !== 'object') data.briefingsSeen = {};
+        if (!data.lessonsSeen || typeof data.lessonsSeen !== 'object') data.lessonsSeen = {};
+        if (typeof data.prologueSeen !== 'boolean') data.prologueSeen = false;
         if (!data.solderedMissions || typeof data.solderedMissions !== 'object') data.solderedMissions = {};
         if (data.tutorialDone) data.tutorialsSeen.m1_1_move = true;
         if (data.tutorial12Done) data.tutorialsSeen.m1_2_add = true;
@@ -85,6 +91,13 @@
     return idx < data.unlockedCount;
   }
 
+  function isNotebookReadable(nbId) {
+    if (data.freeMode || data.certified) return true;
+    if (data.notebookUnlocked.includes(nbId)) return true;
+    const list = PB.MISSIONS || [];
+    return list.some((m) => isUnlocked(m.id) && Array.isArray(m.notebook) && m.notebook.includes(nbId));
+  }
+
   PB.State = {
     load,
     save,
@@ -108,6 +121,21 @@
       data.solderedMissions[id] = true;
       save();
     },
+    isBriefingSeen: (id) => !!(data.briefingsSeen && data.briefingsSeen[id]),
+    markBriefingSeen: (id) => {
+      data.briefingsSeen = data.briefingsSeen || {};
+      data.briefingsSeen[id] = true;
+      save();
+    },
+    isLessonSeen: (id) => !!(data.lessonsSeen && data.lessonsSeen[id]),
+    markLessonSeen: (id) => {
+      data.lessonsSeen = data.lessonsSeen || {};
+      data.lessonsSeen[id] = true;
+      save();
+    },
+    isPrologueSeen: () => !!data.prologueSeen,
+    markPrologueSeen: () => { data.prologueSeen = true; save(); },
+    isNotebookReadable,
     isDone: (id) => data.completed.includes(id),
     isUnlocked,
     unlockAll: () => { data.freeMode = true; data.unlockedCount = (PB.MISSIONS || []).length; save(); },

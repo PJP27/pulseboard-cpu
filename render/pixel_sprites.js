@@ -25,6 +25,7 @@
     'T': '#8f582c', // sombra maceta
     'l': '#9b72f2', // lavanda
     'y': '#fff176', // rayo / destello
+    'f': '#ffd8b8', // piel cálida Dra. Ada
   };
 
   function bakeSprite(rows) {
@@ -374,6 +375,78 @@
       'kRk..kRk',
       'kkk..kkk',
     ],
+    ada_idle: [
+      '....kkkkkkkk....',
+      '...kTTTTTTTTk...',
+      '..kTTggggggTTk..',
+      '..kTgkcckgckTk..',
+      '..kTTggggggTTk..',
+      '..kTTffffffTTk..',
+      '..kTfkfkkfkfTk..',
+      '..kTfpfkkfpfTk..',
+      '..kTTffkkffTTk..',
+      '...kkffffffkk...',
+      '..kwwkllllkwwk..',
+      '.kwwwkwllwkwwwk.',
+      '.kwwwkwwwwkwwwk.',
+      '.kssskwbbwksssk.',
+      '..kkkkkkkkkkkk..',
+      '................',
+    ],
+    ada_talk: [
+      '....kkkkkkkk....',
+      '...kTTTTTTTTk...',
+      '..kTTggggggTTk..',
+      '..kTgkcckgckTk..',
+      '..kTTggggggTTk..',
+      '..kTTffffffTTk..',
+      '..kTfkfkkfkfTk..',
+      '..kTfpffffpfTk..',
+      '..kTTfkrrkfTTk..',
+      '...kkffkkffkk...',
+      '..kwwkllllkwwk..',
+      '.kwwwkwllwkwwwk.',
+      '.kwwwkwwwwkwwwk.',
+      '.kssskwbbwksssk.',
+      '..kkkkkkkkkkkk..',
+      '................',
+    ],
+    ada_happy: [
+      '....kkkkkkkk....',
+      '...kTTTTTTTTk...',
+      '..kTTgyggygTTk..',
+      '..kTgkcckgckTk..',
+      '..kTTggggggTTk..',
+      '..kTTffffffTTk..',
+      '..kTfkkffkkfTk..',
+      '..kTfpffffpfTk..',
+      '..kTTfkkkkfTTk..',
+      '...kkffffffkk...',
+      '..kwwkllllkwwk..',
+      '.kwwwkwllwkwwwk.',
+      '.kwwwkwwwwkwwwk.',
+      '.kssskwvvvksssk.',
+      '..kkkkkkkkkkkk..',
+      '................',
+    ],
+    ada_warn: [
+      '....kkkkkkkk....',
+      '...kTTTTTTTTk...',
+      '..kTTgrggrgTTk..',
+      '..kTgkcckgckTk..',
+      '..kTTggggggTTk..',
+      '..kTTffffffTTk..',
+      '..kTfkfkkfkfTk..',
+      '..kTfprffrpfTk..',
+      '..kTTffrrffTTk..',
+      '...kkffffffkk...',
+      '..kwwkllllkwwk..',
+      '.kwwwkwllwkwwwk.',
+      '.kwwwkwwwwkwwwk.',
+      '.kssskwrrwksssk.',
+      '..kkkkkkkkkkkk..',
+      '................',
+    ],
   };
 
   const SPR = {};
@@ -402,6 +475,17 @@
     const frame2 = (Math.floor(t * rate) % 2) === 1;
     const key = frame2 && SPR[`chippi_${m}_2`] ? `chippi_${m}_2` : `chippi_${m}`;
     const bob = m === 'happy' || m === 'cool' ? Math.round(Math.sin(t * 7) * 1.5) : 0;
+    drawSprite(ctx, key, x, y + bob, scale || 3);
+  }
+
+  function drawAda(ctx, mood, x, y, scale, time) {
+    const m = mood || 'idle';
+    const t = time || 0;
+    let key = 'ada_idle';
+    if (m === 'talk') key = (Math.floor(t * 9) % 2 === 0) ? 'ada_talk' : 'ada_idle';
+    else if (m === 'happy' || m === 'cool') key = 'ada_happy';
+    else if (m === 'warn' || m === 'shock') key = 'ada_warn';
+    const bob = (m === 'happy' || m === 'cool' || m === 'talk') ? Math.round(Math.sin(t * 6) * 1.2) : 0;
     drawSprite(ctx, key, x, y + bob, scale || 3);
   }
 
@@ -497,7 +581,7 @@
   }
 
   // Escenario vivo con olas de corriente por el cobre, iluminación cálida, planta animada y trofeos
-  function drawWorkshopStage(ctx, w, h, time, completedChaps) {
+  function drawWorkshopStage(ctx, w, h, time, completedChaps, opts) {
     ctx.drawImage(getWorkshopBg(w, h), 0, 0);
     const pad = 6;
     const px = pad, py = pad, pw = w - pad * 2;
@@ -525,9 +609,11 @@
     ctx.restore();
 
     // 3. Macetita animada (florece cuando has completado al menos 1 capítulo)
-    const hasFlower = (completedChaps && completedChaps.length > 0) || (Math.floor(t * 1.2) % 4 === 0);
-    const plantKey = hasFlower && (Math.floor(t * 1.5) % 2 === 0) ? 'plant_2' : 'plant';
-    drawSprite(ctx, plantKey, px + pw - 38, py + 16, 2);
+    if (!opts || opts.showPlant !== false) {
+      const hasFlower = (completedChaps && completedChaps.length > 0) || (Math.floor(t * 1.2) % 4 === 0);
+      const plantKey = hasFlower && (Math.floor(t * 1.5) % 2 === 0) ? 'plant_2' : 'plant';
+      drawSprite(ctx, plantKey, px + pw - 38, py + 16, 2);
+    }
 
     // 4. Mini-insignias doradas de capítulos superados en el borde superior de la PCB
     if (completedChaps && completedChaps.length > 0) {
@@ -909,6 +995,7 @@
     BTN_PALS,
     drawSprite,
     drawChippi,
+    drawAda,
     getWorkshopBg,
     drawWorkshopStage,
     drawPixelPanel,

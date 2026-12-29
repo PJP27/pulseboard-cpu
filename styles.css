@@ -80,7 +80,7 @@ html, body {
   box-shadow: 0 2px 0 var(--ink);
   color: var(--ink);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 9.8px;
   font-weight: 900;
   display: inline-flex;
   align-items: center;
@@ -130,6 +130,27 @@ html, body {
   align-items: center;
   gap: 3px;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.hud-pill.hud-hint {
+  background: #ffe17d;
+  padding: 0 6px;
+  font-size: 9.2px;
+}
+
+@keyframes hintPulse {
+  0%, 100% { background: #ffe17d; transform: scale(1); }
+  50% { background: #ffbe0b; transform: scale(1.05); }
+}
+
+.hud-pill.hud-hint.attention {
+  animation: hintPulse 1.1s ease-in-out infinite;
+  border-color: var(--coral-dk);
+}
+
+@media (max-width: 390px) {
+  .hud-brand { display: none; }
 }
 
 .hud-pill svg, .hud-icon svg {
@@ -415,6 +436,82 @@ html, body {
   box-shadow: none;
 }
 
+.nb-card.current {
+  background: #fff8d6;
+  border-color: var(--coral-dk);
+}
+
+.brief-tag {
+  align-self: flex-start;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 900;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--sky);
+  color: #fff;
+  border: 2px solid var(--ink);
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.brief-block {
+  border: 2.5px solid var(--ink);
+  background: #fff;
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.brief-h {
+  font-family: var(--mono);
+  font-size: 10.8px;
+  font-weight: 900;
+  color: var(--coral-dk);
+}
+
+.brief-p {
+  font-size: 11.8px;
+  line-height: 1.42;
+  color: #3a2e4a;
+  font-weight: 600;
+}
+
+.brief-p code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--lav-dk);
+  background: var(--cream-dk);
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.brief-goal {
+  background: #dff9ed;
+  border: 2.5px solid var(--ink);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: 11.6px;
+  line-height: 1.38;
+  font-weight: 700;
+  color: #15593c;
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+.hint-sec-h {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 900;
+  color: var(--wood-dk);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  margin-top: 2px;
+}
+
 .nb-card .nb-t {
   font-family: var(--mono);
   font-size: 11px;
@@ -492,9 +589,82 @@ html, body {
   color: var(--ink);
 }
 
+.g-btn.sky-btn {
+  background: var(--sky);
+  color: #fff;
+}
+
 .g-btn.ghost {
   background: #fff;
   color: var(--muted);
+}
+
+.fn-ba-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.fn-ba-card {
+  border: 2.5px solid var(--ink);
+  border-radius: 9px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  box-shadow: 0 2px 0 var(--ink);
+  font-family: var(--mono);
+  font-size: 10.2px;
+  font-weight: 800;
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.fn-ba-card.before {
+  background: var(--cream-dk);
+}
+
+.fn-ba-card.after {
+  background: #dff9ed;
+  color: #15593c;
+}
+
+.fn-ba-lbl {
+  font-family: var(--mono);
+  font-size: 9.2px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  color: var(--wood-dk);
+}
+
+.fn-ba-card.after .fn-ba-lbl {
+  color: #166544;
+}
+
+.fn-term-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fn-term {
+  font-size: 11.4px;
+  line-height: 1.38;
+  color: #3a2e4a;
+  font-weight: 600;
+}
+
+.fn-term code {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 900;
+  color: var(--lav-dk);
+  background: var(--cream-dk);
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-right: 4px;
 }
 
 .two-btn {

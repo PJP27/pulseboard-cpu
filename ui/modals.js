@@ -90,56 +90,149 @@
     `;
   }
 
-  function renderNotebookModal() {
+  function renderNotebookModal(currentMission) {
     const st = PB.State.get();
     const total = PB.NOTEBOOK.length;
-    const cards = PB.NOTEBOOK.map((n) => {
-      const un = st.freeMode || st.certified || st.notebookUnlocked.includes(n.id);
+    const activeIds = (currentMission && Array.isArray(currentMission.notebook)) ? currentMission.notebook : [];
+    const readableCnt = PB.NOTEBOOK.filter((n) => PB.State.isNotebookReadable ? PB.State.isNotebookReadable(n.id) : (st.freeMode || st.certified || st.notebookUnlocked.includes(n.id))).length;
+    const ordered = PB.NOTEBOOK.slice().sort((a, b) => {
+      const aAct = activeIds.includes(a.id) ? 0 : 1;
+      const bAct = activeIds.includes(b.id) ? 0 : 1;
+      return aAct - bAct;
+    });
+    const cards = ordered.map((n) => {
+      const un = PB.State.isNotebookReadable ? PB.State.isNotebookReadable(n.id) : (st.freeMode || st.certified || st.notebookUnlocked.includes(n.id));
+      const isCur = activeIds.includes(n.id);
+      const badge = isCur ? '· 📌 DE ESTA MISIÓN' : un ? '· ✓' : '· 🔒';
       return `
-        <div class="nb-card ${un ? '' : 'locked'}">
-          <div class="nb-t">${esc(n.title)} ${un ? '· ✓' : '· 🔒'}</div>
+        <div class="nb-card ${un ? '' : 'locked'} ${isCur ? 'current' : ''}">
+          <div class="nb-t">${esc(n.title)} ${badge}</div>
           ${un
             ? `<div class="nb-fx">${esc(n.fx)}</div>
                <div class="nb-b">${n.body}</div>
                ${n.paper ? `<div class="nb-paper">${n.paper}</div>` : ''}`
-            : '<div class="nb-b">Supera su misión en el taller (o activa Modo Repaso) para desbloquear esta chuleta oficial y su plantilla de examen en papel.</div>'}
+            : '<div class="nb-b">Avanza hasta su misión en el taller (o activa Modo Repaso) para abrir esta chuleta oficial y su plantilla de examen en papel.</div>'}
         </div>
       `;
     }).join('');
     return `
       <div class="modal-card">
         <div class="modal-head">
-          <h2>CUADERNO 10/10 UGR (${st.freeMode || st.certified ? total : st.notebookUnlocked.length}/${total})</h2>
+          <h2>CUADERNO 10/10 UGR (${readableCnt}/${total})</h2>
           <button class="hud-icon" data-close-modal aria-label="Cerrar">✕</button>
         </div>
-        <p class="m-desc">Cada ficha incluye la <strong>fórmula/regla exacta</strong> y <strong>cómo dibujarlo o justificarlo en papel</strong> para llevarse el 100 % de los puntos.</p>
+        <p class="m-desc">Las fichas de tu misión actual están <strong>abiertas para consultar mientras juegas</strong>, con la fórmula exacta y cómo justificarla en papel.</p>
         ${cards}
       </div>
     `;
   }
 
-  function renderHintModal(app) {
+  function renderBriefingBlocks(m) {
+    const b = m && m.briefing;
+    if (!b || !Array.isArray(b.blocks) || b.blocks.length === 0) return '';
+    const blocksHtml = b.blocks.map((blk) => `
+      <div class="brief-block">
+        <div class="brief-h">${esc(blk.head)}</div>
+        <div class="brief-p">${blk.body}</div>
+      </div>
+    `).join('');
+    const goalHtml = b.goal ? `<div class="brief-goal">🎯 <strong>Tu misión ahora:</strong> ${esc(b.goal)}</div>` : '';
+    return blocksHtml + goalHtml;
+  }
+
+  function renderBriefingModal(m) {
+    const b = (m && m.briefing) || {};
+    const hasHints = !!(m && m.hints && m.hints.length);
+    return `
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>📖 ${esc(m.code)} · ${esc(m.fnLabel || m.title)}</h2>
+          <button class="hud-icon" data-close-modal aria-label="Cerrar">✕</button>
+        </div>
+        <div class="brief-tag">${esc(b.title || 'CONTEXTO ANTES DE EMPEZAR')}</div>
+        ${renderBriefingBlocks(m)}
+        <button class="g-btn ok" data-close-modal>¡ENTENDIDO, AL TALLER! →</button>
+        ${hasHints ? '<button class="g-btn sun" id="btn-brief-to-hint">💡 VER PISTA PASO A PASO</button>' : ''}
+      </div>
+    `;
+  }
+
+  function renderFuncInfoModal(m) {
+    const info = (m && m.fnInfo) || {};
+    const hasHints = !!(m && m.hints && m.hints.length);
+    const termsHtml = (info.terms || []).map(([sym, desc]) =>
+      `<div class="fn-term"><code>${esc(sym)}</code> ${esc(desc)}</div>`
+    ).join('');
+    return `
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2>ℹ️ ¿QUÉ HACE? · ${esc(m.shortFn || m.title)}</h2>
+          <button class="hud-icon" data-close-modal aria-label="Cerrar">✕</button>
+        </div>
+        ${info.tag ? `<div class="brief-tag">${esc(info.tag)}</div>` : ''}
+        <div class="brief-block">
+          <div class="brief-h">⚡ QUÉ HACE ESTA FUNCIÓN</div>
+          <div class="brief-p">${esc(info.what || m.story || m.goalText || '')}</div>
+        </div>
+        ${info.before || info.after ? `
+          <div class="fn-ba-grid">
+            <div class="fn-ba-card before">
+              <div class="fn-ba-lbl">ANTES</div>
+              <div>${esc(info.before || '')}</div>
+            </div>
+            <div class="fn-ba-card after">
+              <div class="fn-ba-lbl">DESPUÉS →</div>
+              <div>${esc(info.after || '')}</div>
+            </div>
+          </div>
+        ` : ''}
+        ${termsHtml ? `
+          <div class="brief-block">
+            <div class="brief-h">🔎 SÍMBOLOS Y TÉRMINOS</div>
+            <div class="fn-term-list">${termsHtml}</div>
+          </div>
+        ` : ''}
+        <button class="g-btn ok" data-close-modal>¡CLARO, A CONSTRUIRLA! →</button>
+        ${hasHints ? '<button class="g-btn sun" id="btn-brief-to-hint">💡 VER PISTA DE CABLEADO</button>' : ''}
+      </div>
+    `;
+  }
+
+  function renderHintModal(app, hasGuideSol) {
     const m = app.mission;
     const lvl = app.hintLevel;
-    const list = (m.hints || []).slice(0, lvl).map((h, i) =>
-      `<div class="nb-card"><div class="nb-t">PISTA ${i + 1}</div><div class="nb-b">${h}</div></div>`
+    const hints = m.hints || [];
+    const list = hints.slice(0, lvl).map((h, i) =>
+      `<div class="nb-card"><div class="nb-t">💡 PISTA ${i + 1}/${hints.length}</div><div class="nb-b">${h}</div></div>`
     ).join('');
-    const moreBtn = lvl < (m.hints || []).length
-      ? `<button class="g-btn sun" id="btn-more-hint">SIGUIENTE PISTA (${lvl + 1}/${m.hints.length})</button>`
+    const moreBtn = lvl < hints.length
+      ? `<button class="g-btn sun" id="btn-more-hint">SIGUIENTE PISTA (${lvl + 1}/${hints.length})</button>`
       : '';
-    const solBtn = m.solution && lvl >= (m.hints || []).length
-      ? `<button class="g-btn ok" id="btn-apply-sol">APLICAR SOLUCIÓN GUÍA</button>`
+    const solBtn = (hasGuideSol || m.solution) && lvl >= hints.length
+      ? `<button class="g-btn ok" id="btn-apply-sol">✓ APLICAR SOLUCIÓN GUÍA</button>`
       : '';
     const tutBtn = app.tutorial && app.tutorial.hasTutorial(m.id)
       ? `<button class="g-btn ghost" id="btn-replay-tut">VER SPOTLIGHT DE CHIPPI</button>`
       : '';
+    const hasExp = PB.LabExplorers && PB.LabExplorers.hasExplorer(m);
+    const expBtn = hasExp
+      ? `<button class="g-btn primary" id="btn-open-explorer">🔬 EXPLORAR SISTEMA ANIMADO</button>`
+      : '';
+    const fnInfoBtn = m.fnInfo
+      ? `<button class="g-btn sky-btn" id="btn-open-fninfo">ℹ️ ¿QUÉ HACE ${esc(m.shortFn || 'ESTA FUNCIÓN')}?</button>`
+      : '';
+    const chipTip = (m.type === 'cpu' || m.type === 'cpu_final')
+      ? '<p class="m-desc">🔍 <strong>Tip:</strong> En la placa puedes tocar cualquier chip (<code>MAR</code>, <code>MDR</code>, <code>Y</code>, <code>Z</code>, <code>ALU</code>, <code>PC</code>, <code>IR</code>, <code>SP</code>) para ver qué hace.</p>'
+      : '';
     return `
       <div class="modal-card">
         <div class="modal-head">
-          <h2>AYUDA · ${esc(m.code)} ${esc(m.title)}</h2>
+          <h2>💡 PISTAS · ${esc(m.code)} ${esc(m.shortFn || m.title)}</h2>
           <button class="hud-icon" data-close-modal aria-label="Cerrar">✕</button>
         </div>
-        <p class="m-desc">💡 <strong>Consejo:</strong> En las placas de CPU puedes <strong>tocar el cuerpo de cualquier chip</strong> (<code>MAR</code>, <code>MDR</code>, <code>Y</code>, <code>Z</code>, <code>ALU</code>, <code>PC</code>, <code>IR</code>, <code>SP</code>) para que CHIPPI te explique qué hace.</p>
+        ${fnInfoBtn}
+        ${expBtn}
+        ${chipTip}
         ${list}
         ${moreBtn}
         ${solBtn}
@@ -176,6 +269,8 @@
     renderMusicIcon,
     renderMapModal,
     renderNotebookModal,
+    renderBriefingModal,
+    renderFuncInfoModal,
     renderHintModal,
     renderWinModal,
   };

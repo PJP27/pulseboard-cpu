@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>PULSEBOARD // CPU — Taller Pixel Art UGR</title>
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=8" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -24,8 +24,8 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
           <span id="hud-nb-cnt">0/12</span>
         </button>
-        <button id="btn-hint" class="hud-icon" aria-label="Pista y tutorial" title="Pista / Tutorial">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="square"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.8-2.5 2-2.5 3.5"/><line x1="12" y1="16.5" x2="12.01" y2="16.5"/></svg>
+        <button id="btn-hint" class="hud-pill hud-hint" aria-label="Pistas paso a paso" title="Pistas paso a paso">
+          <span>💡 PISTA</span>
         </button>
         <button id="btn-music" class="hud-icon" aria-label="Música chiptune" title="Música chiptune"></button>
         <button id="btn-audio" class="hud-icon" aria-label="Efectos de sonido" title="Efectos de sonido"></button>
@@ -41,14 +41,15 @@
   <!-- Capa de modales estilo tarjeta GBA -->
   <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
 
-  <script defer src="core/audio.js"></script>
-  <script defer src="core/state.js"></script>
-  <script defer src="sim/cpu.js"></script>
-  <script defer src="sim/missions.js"></script>
-  <script defer src="render/pixel_sprites.js"></script>
-  <script defer src="core/tutorial.js"></script>
-  <script defer src="render/canvas_engine.js"></script>
-  <script defer src="ui/modals.js"></script>
-  <script defer src="app.js"></script>
+  <script defer src="core/audio.js?v=8"></script>
+  <script defer src="core/state.js?v=8"></script>
+  <script defer src="sim/cpu.js?v=8"></script>
+  <script defer src="sim/missions.js?v=8"></script>
+  <script defer src="render/pixel_sprites.js?v=8"></script>
+  <script defer src="core/tutorial.js?v=8"></script>
+  <script defer src="render/lab_explorers.js?v=8"></script>
+  <script defer src="render/canvas_engine.js?v=8"></script>
+  <script defer src="ui/modals.js?v=8"></script>
+  <script defer src="app.js?v=8"></script>
 </body>
 </html>
